@@ -2,6 +2,10 @@
 
 A lost service can leave an agent alive or leave tool effects whose outcome is unknown. Limilink does not retry those operations or resume their queued followups. Queued work proved not to have started becomes `interrupted_not_started`; possibly started work remains `indeterminate`.
 
+## Steering
+
+With `(pi_live_chat +true)`, normal Sends enter the active Pi run when possible. Earlier settings and compaction commands still run in order. Pi acknowledges that it accepted a steer; this is not a receipt from the model. If Pi stops or delivery is unconfirmed, the browser retains the text without replaying it. Explicit early replies appear in history without ending the active run.
+
 ## Browser flow
 
 1. Open the paused conversation and choose **Review paused session**.

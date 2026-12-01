@@ -1,12 +1,16 @@
 import os
 import shutil
 import tempfile
+from pathlib import Path
 
 import pytest
 
 # Set safe defaults before test discovery imports application modules.
 _discovery_sessions_dir = tempfile.mkdtemp(prefix="limilink_test_discovery_")
 os.environ["LIMILINK_SESSIONS_DIR"] = _discovery_sessions_dir
+os.environ["LIMILINK_CONFIG"] = str(
+    Path(__file__).resolve().parents[1] / "preset/config.sxpb"
+)
 os.environ["OTEL_TRACES_EXPORTER"] = "none"
 os.environ["OTEL_LOGS_EXPORTER"] = "none"
 

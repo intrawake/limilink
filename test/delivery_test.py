@@ -136,6 +136,54 @@ async def test_fifo_compact_and_chat(harness, first, second):
 
 
 @pytest.mark.asyncio
+async def test_trace_replies_in_history_while_turn_and_full_queue_wait(harness):
+    root, cfg, client, event, release = harness
+    cfg["session_queue_limit"] = 1
+    active = await submit(client, "search", 1)
+    held = await event()
+    followup = await submit(client, "followup", 2)
+    journal = root / "x/.pi/agent/session/fake.jsonl"
+    call = dict(type="toolCall", name="bash", id="1", arguments={"command": "classify"})
+    entry = dict(type="message", message=dict(role="assistant", content=[call]))
+    journal.write_text(json.dumps(entry) + '\n{"type":"mess')
+
+    try:
+        trace = await asyncio.wait_for(submit(client, "!trace tool", 3), 5)
+        assert trace["state"] == "succeeded"
+        assert "classify" in trace["outcome"]["body"]["reply"]
+        snapshot = await client.get("/sessions/x/snapshot")
+        assert snapshot.status_code == 200
+        assert [item["content"] for item in snapshot.json()["history"]] == [
+            "!trace tool",
+            trace["outcome"]["body"]["reply"],
+        ]
+        journal.write_text("{}\n")
+        replay = await client.post(
+            "/sessions/x/operations",
+            json={"request_id": trace["id"], "message": "!trace tool"},
+        )
+        assert replay.status_code == 200
+        assert replay.json()["operation"] == trace
+        states = (await client.get("/sessions/x/operations")).json()["operations"]
+        assert [op["state"] for op in states] == ["running", "queued", "succeeded"]
+    finally:
+        release(held)
+        release(await event())
+
+    assert (await terminal(client, active))["state"] == "succeeded"
+    assert (await terminal(client, followup))["state"] == "succeeded"
+    history = json.loads((root / "x/chat_history.json").read_text())
+    assert [item["request_id"] for item in history] == [
+        trace["id"],
+        trace["id"],
+        active["id"],
+        active["id"],
+        followup["id"],
+        followup["id"],
+    ]
+
+
+@pytest.mark.asyncio
 async def test_turn_settings_cross_session_and_replay(harness):
     root, cfg, client, event, release = harness
     a = await submit(client, "a", 1)

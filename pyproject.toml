@@ -48,6 +48,7 @@ addopts = [
 ]
 pythonpath = ["src", "."]
 testpaths = ["test"]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.pdm.scripts]
 limilink = { shell = "PYTHONPATH=src python src/server.py" }

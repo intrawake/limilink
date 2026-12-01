@@ -58,6 +58,7 @@ from delivery import (
     public,
 )
 from compact_rpc import CompactRPCError, compact_rpc
+from live_chat import LiveChat
 from pi_output import PiResponseError, pi_json_reply
 from session_lease import SessionLeaseBusy, pi_lease_command, session_lease
 from session_snapshot import cached_reply_evidence, history_snapshot
@@ -116,7 +117,7 @@ def project_operation(root: Path, record: dict):
         path = str(root / record["session_id"])
         append_to_history(path, "user", record["message"], request_id=record["id"])
         outcome = record["outcome"]
-        if outcome is not None:
+        if outcome is not None and not record.get("user_only"):
             body = outcome["body"]
             text = body.get("reply", body.get("detail", ""))
             if not isinstance(text, str):
@@ -161,6 +162,18 @@ def admit_operation(session_id, request_id, message, *, create=False, owner=None
     return (owner or get_delivery_owner()).admit(
         session_id, request_id, message, limit, create=create
     )
+
+
+async def admit_chat_operation(
+    session_id, request_id, message, *, create=False, owner=None
+):
+    owner = owner or get_delivery_owner()
+    stripped = message.strip()
+    if stripped == "!trace" or stripped.startswith("!trace "):
+        return await owner.admit_trace(
+            session_id, request_id, message, trace_reply, create=create
+        )
+    return admit_operation(session_id, request_id, message, create=create, owner=owner)
 
 
 def session_is_busy(root: Path, session_id: str) -> bool:
@@ -899,10 +912,57 @@ def write_pi_settings_json(session_path: str, reasoning_effort: str | None):
         json.dump(settings, f, indent=2)
 
 
+async def trace_reply(session_path: Path, message: str) -> str:
+    parts = message.split()
+    if len(parts) not in (2, 3):
+        return "Usage: !trace tool [COUNT]"
+    if parts[1] != "tool":
+        return f"Unsupported trace selector '{parts[1]}'. Available: tool"
+
+    count = 10
+    if len(parts) == 3:
+        try:
+            count = int(parts[2])
+        except ValueError:
+            return "COUNT must be an integer between 1 and 100."
+        if not 1 <= count <= 100:
+            return "COUNT must be an integer between 1 and 100."
+
+    try:
+        journals = (session_path / ".pi/agent/session").glob("*.jsonl")
+        journal = max(journals, key=lambda path: path.stat().st_mtime, default=None)
+        if journal is None:
+            return "No pi-agent session data found. Send a message first!"
+        trace_script = Path(__file__).resolve().parents[1] / "tool/pi_session_trace.py"
+        process = await asyncio.create_subprocess_exec(
+            "python3",
+            str(trace_script),
+            "tool",
+            str(count),
+            "--session",
+            str(journal),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=session_path,
+        )
+        try:
+            stdout, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+            raise
+        if process.returncode == 0:
+            return stdout.decode().strip()
+        return f"Trace failed: {stderr.decode().strip()}"
+    except Exception as exc:
+        return f"Trace error: {exc}"
+
+
 async def process_chat(session_id: str, message: str) -> str:
     # Explicit legacy/Discord creation adapter; web operation admission is strict.
     owner = get_delivery_owner()
-    record, _ = admit_operation(
+    record, _ = await admit_chat_operation(
         session_id, uuid.uuid4().hex, message, create=True, owner=owner
     )
     record = await owner.wait(record)
@@ -1205,76 +1265,6 @@ async def _process_chat(
             append_to_history(session_path, "bot", reply)
             return reply
 
-        # Handle trace command (pi harness only)
-        stripped_message = message.strip()
-        if stripped_message == "!trace" or stripped_message.startswith("!trace "):
-            append_user()
-            parts = stripped_message.split()
-            if len(parts) not in (2, 3):
-                reply = "Usage: !trace tool [COUNT]"
-                append_to_history(session_path, "bot", reply)
-                return reply
-            if parts[1] != "tool":
-                reply = f"Unsupported trace selector '{parts[1]}'. Available: tool"
-                append_to_history(session_path, "bot", reply)
-                return reply
-
-            count = 10
-            if len(parts) == 3:
-                try:
-                    count = int(parts[2])
-                except ValueError:
-                    reply = "COUNT must be an integer between 1 and 100."
-                    append_to_history(session_path, "bot", reply)
-                    return reply
-                if not 1 <= count <= 100:
-                    reply = "COUNT must be an integer between 1 and 100."
-                    append_to_history(session_path, "bot", reply)
-                    return reply
-
-            pi_session_dir = os.path.join(session_path, ".pi", "agent", "session")
-            jsonl_paths = (
-                [
-                    os.path.join(pi_session_dir, name)
-                    for name in os.listdir(pi_session_dir)
-                    if name.endswith(".jsonl")
-                ]
-                if os.path.isdir(pi_session_dir)
-                else []
-            )
-            if not jsonl_paths:
-                reply = "No pi-agent session data found. Send a message first!"
-                append_to_history(session_path, "bot", reply)
-                return reply
-            jsonl_path = max(jsonl_paths, key=os.path.getmtime)
-
-            trace_script = os.path.normpath(
-                os.path.join(
-                    os.path.dirname(__file__), "..", "tool", "pi_session_trace.py"
-                )
-            )
-            try:
-                trace_result = await asyncio.create_subprocess_exec(
-                    "python3",
-                    trace_script,
-                    "tool",
-                    str(count),
-                    "--session",
-                    jsonl_path,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=session_path,
-                )
-                stdout, stderr = await trace_result.communicate()
-                if trace_result.returncode == 0:
-                    reply = stdout.decode().strip()
-                else:
-                    reply = f"Trace failed: {stderr.decode().strip()}"
-            except Exception as e:
-                reply = f"Trace error: {e}"
-            append_to_history(session_path, "bot", reply)
-            return reply
-
         # Handle stat command (pi harness only)
         if message.strip() == "!stat":
             append_user()
@@ -1510,7 +1500,17 @@ async def _process_chat(
 
         # Read-only observer: no change to prompting, stdout or process lifetime.
         _add_activity_observer(agent_args, env, session_path)
-        cmd = [exepath] + agent_args + ["--mode", "json", "-p", message]
+        live_chat = cfg.get("pi_live_chat") is True
+        if live_chat:
+            extension = Path(__file__).resolve().parents[1] / "tool/early-reply.mjs"
+            agent_args += ["--extension", str(extension)]
+            if is_readonly:
+                agent_args[2] += ",early_reply"
+        cmd = (
+            [exepath, *agent_args, "--mode", "rpc"]
+            if live_chat
+            else [exepath, *agent_args, "--mode", "json", "-p", message]
+        )
 
         # Append user message to history
         append_user()
@@ -1528,6 +1528,11 @@ async def _process_chat(
             asyncio.create_subprocess_exec(
                 *pi_lease_command(cmd, lease_fd, attempt.fence_fd),
                 pass_fds=(lease_fd, attempt.fence_fd),
+                **(
+                    {"stdin": subprocess.PIPE, "limit": 16 * 1024 * 1024}
+                    if live_chat
+                    else {}
+                ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=session_path,
@@ -1539,8 +1544,34 @@ async def _process_chat(
         try:
             process = await asyncio.shield(spawn)
             attempt.register(process)
+            if live_chat:
+                assert attempt.record is not None and attempt.claim_steer is not None
+                assert attempt.finish_live is not None
+                attempt.live = True
+                driver = LiveChat(
+                    process,
+                    attempt.claim_steer,
+                    lambda item: publish_live_text(
+                        session_path, "user", item["message"], item["id"]
+                    ),
+                    lambda text: publish_live_text(
+                        session_path, "bot", text, uuid.uuid4().hex
+                    ),
+                    lambda item, steers, reply, error, pending: finish_live_round(
+                        attempt.finish_live, item, steers, reply, error, pending
+                    ),
+                )
+                attempt.live_offer = driver.offer
+                try:
+                    await driver.run(attempt.record)
+                except (ValueError, OSError):
+                    if not attempt.stop_requested:
+                        raise
+                    return "Agent process stopped."
+                return ""
             stdout, stderr = await process.communicate()
         finally:
+            attempt.live_offer = None
             # A service shutdown cannot abandon an in-flight spawn. Settle the
             # exact attempt, preserving ordinary process-group signal scope.
             if process is None:
@@ -1610,6 +1641,51 @@ async def _process_chat(
         raise ExecutionUncertain(str(e)) from e
 
 
+def publish_live_text(path, role, text, request_id):
+    token = projecting.set(True)
+    try:
+        append_to_history(path, role, text, request_id=request_id)
+    finally:
+        projecting.reset(token)
+
+
+def finish_live_round(finish, primary, steers, reply, error, steering_pending):
+    if error is None:
+        if reply is None:
+            primary["user_only"] = True
+        finish(
+            primary,
+            "succeeded",
+            {"status": 200, "body": {"reply": reply or "Handled by Pi."}},
+        )
+    else:
+        detail = (
+            error.error_message if isinstance(error, PiResponseError) else str(error)
+        )
+        status = 500
+        if any(word in detail for word in ("429", "Rate limit", "TOO_MANY_REQUESTS")):
+            status = 429
+        elif "auth" in detail.lower():
+            status = 401
+        finish(primary, "failed", {"status": status, "body": {"detail": detail}})
+    for item in steers:
+        if error is not None or steering_pending:
+            finish(
+                item,
+                "failed",
+                {
+                    "status": 409,
+                    "body": {"detail": "Steering delivery could not be confirmed."},
+                },
+            )
+        else:
+            finish(
+                item,
+                "succeeded",
+                {"status": 200, "body": {"reply": "Accepted for steering."}},
+            )
+
+
 def indeterminate_send(detail: str) -> dict:
     return {"status": 409, "body": {"detail": detail, "code": "send_indeterminate"}}
 
@@ -1638,7 +1714,7 @@ async def identified_chat(request: ChatRequest) -> JSONResponse:
     try:
         owner = get_delivery_owner()
         try:
-            record, _ = admit_operation(
+            record, _ = await admit_chat_operation(
                 request.session_id, request.request_id, request.message, owner=owner
             )
         except SendIndeterminate:
@@ -1974,7 +2050,7 @@ def operation_error(exc):
 @app.post("/sessions/{session_id}/operations")
 async def post_operation(session_id: str, request: OperationRequest):
     try:
-        record, created = admit_operation(
+        record, created = await admit_chat_operation(
             session_id, request.request_id, request.message
         )
         return JSONResponse(

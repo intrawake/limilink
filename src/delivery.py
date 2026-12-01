@@ -79,6 +79,7 @@ def read_operation(path: Path) -> dict:
             or not isinstance(record.get("message"), str)
             or "execution_id" not in record
             or "outcome" not in record
+            or type(record.get("user_only", False)) is not bool
             or type(record.get("sequence")) is not int
             or record["sequence"] < 0
             or type(record.get("revision")) is not int
@@ -177,6 +178,12 @@ class Attempt:
         self.stop_requested = False
         self.stops: list[dict] = []
         self.signal_error: Exception | None = None
+        self.live = False
+        self.live_offer: Callable | None = None
+        self.attached: dict[str, dict] = {}
+        self.claim_steer: Callable | None = None
+        self.finish_live: Callable | None = None
+        self.record: dict | None = None
 
     def register(self, process, *, compact=False):
         self.process = process
@@ -415,6 +422,94 @@ class DeliveryOwner:
             records = [r for r in records if r["state"] not in TERMINAL] + terminals
         return [public(r) for r in sorted(records, key=lambda r: r["sequence"])]
 
+    def replay(self, sid, rid, message):
+        try:
+            existing = self.lookup(sid, rid)
+        except FileNotFoundError:
+            return None
+        if existing["message"] != message:
+            raise SendConflict(
+                "This operation ID is already bound to a different message"
+            )
+        return existing
+
+    def accept(self, lane, sid, rid, message, **fields):
+        path = self.path(sid, rid, create=True)
+        record = dict(
+            version=2,
+            id=rid,
+            session_id=sid,
+            sequence=lane.sequence,
+            revision=0,
+            state="queued",
+            message=message,
+            execution_id=None,
+            outcome=None,
+        )
+        record.update(fields)
+        try:
+            write_operation(path, record, create=True)
+        except (OSError, ValueError, TypeError):
+            lane.paused = True
+            raise SendIndeterminate(
+                "Acceptance could not be persisted; do not automatically resend."
+            ) from None
+        lane.sequence += 1
+        return record
+
+    async def admit_trace(self, sid, rid, message, read_reply, *, create=False):
+        self.validate_session(sid, create=create)
+        lane = self.lane(sid)
+
+        def replay_or_check_available():
+            existing = self.replay(sid, rid, message)
+            if existing is None and (self.closed or lane.paused):
+                raise HTTPException(409, "Session unavailable; trace not accepted")
+            return existing
+
+        with self.admission(self.root, sid):
+            path = self.root / sid
+            if create:
+                path.mkdir(exist_ok=True)
+            existing = replay_or_check_available()
+            if existing is not None:
+                return existing, False
+            reply = await read_reply(path, message)
+            existing = replay_or_check_available()
+            if existing is not None:
+                return existing, False
+            # The trace read never needs the writer fence. Only history publication
+            # does: borrow the active attempt's fence without yielding, or take it.
+            active = lane.active
+            fence = (
+                active.fence_fd
+                if active
+                else lock_file(self.root / f".execution-{sid}")
+            )
+            if fence is None:
+                raise HTTPException(
+                    409, "Session has an unowned writer; trace not accepted"
+                )
+            try:
+                record = self.accept(
+                    lane,
+                    sid,
+                    rid,
+                    message,
+                    state="succeeded",
+                    outcome={"status": 200, "body": {"reply": reply}},
+                )
+                try:
+                    self.project(record)
+                except Exception as exc:
+                    self.uncertain(
+                        lane, record, f"Trace outcome publication failed: {exc}"
+                    )
+                return record, True
+            finally:
+                if active is None:
+                    os.close(fence)
+
     def admit(self, sid, rid, message, limit=16, *, create=False):
         if self.closed:
             raise HTTPException(503, "Service is shutting down; message not accepted")
@@ -425,16 +520,8 @@ class DeliveryOwner:
             lease_fd = stack.enter_context(self.admission(self.root, sid))
             if create:
                 (self.root / sid).mkdir(exist_ok=True)
-            path = self.path(sid, rid, create=True)
-            try:
-                existing = self.lookup(sid, rid)
-            except FileNotFoundError:
-                existing = None
+            existing = self.replay(sid, rid, message)
             if existing is not None:
-                if existing["message"] != message:
-                    raise SendConflict(
-                        "This operation ID is already bound to a different message"
-                    )
                 return existing, False
             stop = message.strip() == "!stop"
             if lane.paused and not stop:
@@ -444,32 +531,17 @@ class DeliveryOwner:
                 )
             # Reserve one active slot even before the worker's first scheduling turn.
             waiting = max(0, len(lane.queue) - 1)
+            if lane.active:
+                waiting += len(lane.active.attached)
             if not stop and waiting >= limit:
                 raise HTTPException(
                     429,
                     f"Session queue is full ({limit} waiting); message not accepted. Keep your text and try explicitly later.",
                 )
-            record = dict(
-                version=2,
-                id=rid,
-                session_id=sid,
-                sequence=lane.sequence,
-                revision=0,
-                state="queued",
-                message=message,
-                execution_id=None,
-                outcome=None,
+            fields = (
+                {"stop_target": lane.active.id if lane.active else None} if stop else {}
             )
-            if stop:
-                record["stop_target"] = lane.active.id if lane.active else None
-            try:
-                write_operation(path, record, create=True)
-            except (OSError, ValueError, TypeError):
-                lane.paused = True
-                raise SendIndeterminate(
-                    "Acceptance could not be persisted; do not automatically resend."
-                ) from None
-            lane.sequence += 1
+            record = self.accept(lane, sid, rid, message, **fields)
             lane.futures[rid] = self.loop.create_future()
             if stop:
                 record["execution_id"] = uuid.uuid4().hex
@@ -525,6 +597,8 @@ class DeliveryOwner:
             lane.queue.append((record, stack.pop_all(), lease_fd))
             if lane.task is None or lane.task.done():
                 lane.task = self.loop.create_task(self.work(sid, lane))
+            elif lane.active and lane.active.live_offer:
+                lane.active.live_offer()
             return record, True
         finally:
             stack.close()
@@ -581,6 +655,52 @@ class DeliveryOwner:
             lane.queue.popleft()
             ownership.close()
 
+    def claim_steer(self, lane, attempt):
+        if lane.paused or self.closed or attempt.stop_requested or len(lane.queue) < 2:
+            return None
+        record, lease, _ = lane.queue[1]
+        # Don't overtake configuration, extension commands, or compaction.
+        if record["message"].lstrip().startswith(("!", "/")):
+            return None
+        attempt.attached[record["id"]] = record
+        del lane.queue[1]
+        try:
+            record.update(execution_id=attempt.id, user_only=True)
+            self.transition(record, "running")
+            return record
+        finally:
+            lease.close()
+
+    def finish_live(self, lane, attempt, record, state, outcome):
+        try:
+            self.finish(lane, record, state, outcome, fence_fd=attempt.fence_fd)
+        except Exception as exc:
+            self.uncertain(
+                lane, record, "Live chat outcome publication is unconfirmed."
+            )
+            raise ExecutionUncertain("Live chat outcome publication failed.") from exc
+        attempt.attached.pop(record["id"], None)
+
+    def finish_unsettled_steers(self, lane, attempt, *, cancelled, fence):
+        for item in attempt.attached.values():
+            if item["state"] in TERMINAL:
+                continue
+            if cancelled:
+                self.finish(
+                    lane,
+                    item,
+                    "cancelled",
+                    {
+                        "status": 409,
+                        "body": {
+                            "detail": "Stopped before steering delivery could be confirmed."
+                        },
+                    },
+                    fence_fd=fence,
+                )
+            else:
+                self.uncertain(lane, item, "Steering delivery could not be confirmed.")
+
     async def work(self, sid, lane):
         if lane.paused:
             # A synchronous control/admission fault can pause us before our
@@ -603,6 +723,11 @@ class DeliveryOwner:
                 self.transition(record, "running")  # Must persist BEFORE effects/spawn.
                 attempt = Attempt(record["execution_id"], fence, self.root)
                 lane.active = attempt  # Registered before the first asynchronous spawn.
+                attempt.record = record
+                attempt.claim_steer = lambda: self.claim_steer(lane, attempt)
+                attempt.finish_live = lambda item, state, outcome: self.finish_live(
+                    lane, attempt, item, state, outcome
+                )
                 token = current_attempt.set(attempt)
                 try:
                     reply = await self.execute(
@@ -631,7 +756,11 @@ class DeliveryOwner:
                 fence = probe
                 if attempt.stop_requested and attempt.process is not None:
                     state = "cancelled"
-                self.finish(lane, record, state, outcome, fence_fd=fence)
+                if record["state"] not in TERMINAL:
+                    self.finish(lane, record, state, outcome, fence_fd=fence)
+                self.finish_unsettled_steers(
+                    lane, attempt, cancelled=state == "cancelled", fence=fence
+                )
                 for stop in attempt.stops:
                     reply = (
                         "Agent process stopped."
@@ -646,12 +775,17 @@ class DeliveryOwner:
                         fence_fd=fence,
                     )
             except asyncio.CancelledError:
-                self.uncertain(
-                    lane,
-                    record,
-                    "Service interrupted; writer settlement or effects are unconfirmed.",
-                )
+                lane.paused = True
+                if record["state"] not in TERMINAL:
+                    self.uncertain(
+                        lane,
+                        record,
+                        "Service interrupted; writer settlement or effects are unconfirmed.",
+                    )
                 if attempt:
+                    self.finish_unsettled_steers(
+                        lane, attempt, cancelled=False, fence=None
+                    )
                     for stop in attempt.stops:
                         self.uncertain(
                             lane,
@@ -660,8 +794,17 @@ class DeliveryOwner:
                         )
                 raise
             except Exception as exc:
-                self.uncertain(lane, record, f"Execution lane paused: {exc}")
+                lane.paused = True
+                if (
+                    attempt is None
+                    or not attempt.live
+                    or record["state"] not in TERMINAL
+                ):
+                    self.uncertain(lane, record, f"Execution lane paused: {exc}")
                 if attempt:
+                    self.finish_unsettled_steers(
+                        lane, attempt, cancelled=False, fence=None
+                    )
                     for stop in attempt.stops:
                         self.uncertain(
                             lane, stop, "Target cleanup could not be confirmed."
