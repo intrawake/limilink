@@ -31,7 +31,8 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field, StrictBool, field_validator
-from session_media import MediaStore, PRIVATE as MEDIA_HEADERS
+from session_media import MAX_ITEMS as MAX_MEDIA_ITEMS, MediaStore
+from session_media import PRIVATE as MEDIA_HEADERS
 from runtime_paths import config_path, get_sessions_dir
 from pi_session import continued_session_identity
 
@@ -1891,10 +1892,11 @@ async def put_media(
     publication_id: str,
     request: Request,
     filename: str = Query(default=""),
+    allow_file: bool = False,
 ):
     with media_errors(upload=True):
         item, created = await get_media_store().upload(
-            session_id, publication_id, filename, request
+            session_id, publication_id, filename, request, allow_file=allow_file
         )
         return JSONResponse(
             {"media": item}, status_code=201 if created else 200, headers=MEDIA_HEADERS
@@ -1912,9 +1914,27 @@ async def list_media(
 
 
 @app.delete("/sessions/{session_id}/media/{publication_id}", status_code=204)
-async def remove_media(session_id: str, publication_id: str):
+async def trash_media(session_id: str, publication_id: str):
     with media_errors():
-        get_media_store().remove(session_id, publication_id)
+        get_media_store().move(session_id, publication_id)
+        return Response(status_code=204, headers=MEDIA_HEADERS)
+
+
+@app.post("/sessions/{session_id}/media/{publication_id}/restore", status_code=204)
+async def restore_media(session_id: str, publication_id: str):
+    with media_errors():
+        get_media_store().move(session_id, publication_id, restore=True)
+        return Response(status_code=204, headers=MEDIA_HEADERS)
+
+
+class EmptyMediaTrashRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=MAX_MEDIA_ITEMS)
+
+
+@app.post("/sessions/{session_id}/media/trash/empty", status_code=204)
+async def empty_media_trash(session_id: str, request: EmptyMediaTrashRequest):
+    with media_errors():
+        get_media_store().empty_trash(session_id, request.ids)
         return Response(status_code=204, headers=MEDIA_HEADERS)
 
 

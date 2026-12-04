@@ -13,7 +13,9 @@ async function shelf() {
         addEventListener(type, callback){this['on'+type]=callback;}
         setAttribute(key,value){this[key]=value;}
         focus(){document.activeElement=this;}
-        remove() { if(this.parent)this.parent.children=this.parent.children.filter(node=>node!==this); }
+        get isConnected(){return this.parent ? this.parent.isConnected : [...nodes.values()].includes(this);}
+        getClientRects(){return this.isConnected ? [{}] : [];}
+        remove() { if(this.parent)this.parent.children=this.parent.children.filter(node=>node!==this);this.parent=null; }
         removeAttribute(key){delete this[key];}
         pause(){this.pauses++;}
         load(){this.loads++;this.currentTime=0;}
@@ -25,7 +27,8 @@ async function shelf() {
     const document={visibilityState:'visible',getElementById:node,createElement:tag=>new Node(tag),dispatchEvent:event=>events.push(event)};
     const overlay={matches:false};
     const confirms=[];
-    const context=vm.createContext({document,currentSession:'x',AbortController,
+    const context=vm.createContext({document,currentSession:'x',AbortController,URLSearchParams,
+        newSendId:()=> 'f'.repeat(32),
         confirm:message=>{confirms.push(message);return context.acceptRemoval !== false;},
         matchMedia:()=>overlay,mobile:{matches:false},app:{classList:{contains:()=>false}},
         CustomEvent:class {constructor(type,options){this.type=type;this.detail=options.detail;}},
@@ -46,7 +49,7 @@ function item(id='1',sid='x',extra={}) {
     return {version:1,id,session_id:sid,name:'voice.wav',mime:'audio/wav',size:100,sha256:'a'.repeat(64),created_at:1,
         url:`/sessions/${sid}/media/${id}/content`,download_url:`/sessions/${sid}/media/${id}/content?download=1`,...extra};
 }
-const snapshot=(items,revision='a')=>({media:items,revision:revision.repeat(64)});
+const snapshot=(items,revision='a',trash=[])=>({media:items,trash,revision:revision.repeat(64)});
 
 test('broad liveness never claims thinking or gates Send; exact delivery labels win',async()=>{
     const c=await controller();
@@ -141,23 +144,27 @@ test('display-name limit counts Unicode code points like the server',async()=>{
     assert.equal(c.run("shelf.cards.get('1'.repeat(32)).item.name"),name);
 });
 
-test('removal requires confirmation, stops only that audio and refreshes the count',async()=>{
+test('Delete skips confirmation and moves one pin without restarting another',async()=>{
     const c=await shelf();c.calls[0].respond(snapshot([item(),item('2')]));await c.flush();
     const card=c.run("shelf.cards.get('1'.repeat(32))");
     const other=c.run("shelf.cards.get('2'.repeat(32))");other.player.currentTime=19;
-    c.run("acceptRemoval=false");card.remove.onclick();await c.flush();
-    assert.equal(c.calls.length,1);assert.equal(c.run('shelf.cards.size'),2);
-    c.run("acceptRemoval=true");card.remove.focus();card.remove.onclick();card.remove.onclick();
-    assert.equal(c.calls.length,2);assert.equal(card.remove.disabled,true);
-    assert.equal(c.calls[1].options.method,'DELETE');
-    assert.equal(c.calls[1].path,'/sessions/x/media/'+'1'.repeat(32));
-    c.calls[1].respond(null,204);await c.flush();
+    c.run("shelf.setOpen(true);acceptRemoval=false");
+    c.calls[1].respond(snapshot([item(),item('2')]));await c.flush();
+    card.remove.focus();card.remove.onclick();card.remove.onclick();
+    assert.equal(c.confirms.length,0);
+    assert.equal(c.calls.length,3);assert.equal(card.remove.disabled,true);
+    assert.equal(c.calls[2].options.method,'DELETE');
+    assert.equal(c.calls[2].path,'/sessions/x/media/'+'1'.repeat(32));
+    c.calls[2].respond(null,204);await c.flush();
     assert.equal(c.run('shelf.cards.size'),1);assert.equal(card.player.pauses,1);
     assert.equal(other.player.currentTime,19);assert.equal(other.player.pauses,0);
     assert.equal(c.node('media-toggle').textContent,'Pins (1)');
     assert.equal(c.document.activeElement,c.node('media-close'));
-    c.calls[2].respond(snapshot([item('2')],'b'));await c.flush();
-    assert.equal(c.run('shelf.revision'),'b'.repeat(64));
+    c.calls[3].respond(snapshot([item('2')],'b',[item()]));await c.flush();
+    assert.equal(c.node('media-trash-label').textContent, 'Trash (1)');
+    c.node('media-empty').onclick();await c.flush();
+    assert.equal(c.confirms.length,1);
+    assert.equal(c.calls.length,4, 'cancelled Empty Trash sent a request');
 });
 
 test('removal failures keep the pin; stale listings and navigation cannot restore it',async()=>{
@@ -165,7 +172,7 @@ test('removal failures keep the pin; stale listings and navigation cannot restor
     const card=c.run("shelf.cards.get('1'.repeat(32))");
     card.remove.onclick();c.calls[1].respond({detail:'busy'},409);await c.flush();
     assert.equal(c.run('shelf.cards.size'),1);assert.equal(card.remove.disabled,false);
-    assert.match(c.node('media-status').textContent,/Removal not confirmed: busy/);
+    assert.match(c.node('media-action-status').textContent,/Move to Trash not confirmed: busy/);
     c.run('void shelf.refresh()');const stale=c.calls[2];
     card.remove.onclick();c.calls[3].respond(null,204);await c.flush();
     stale.respond(snapshot([item()]));await c.flush();
@@ -176,6 +183,22 @@ test('removal failures keep the pin; stale listings and navigation cannot restor
     c.calls[5].respond(null,204);await c.flush();
     assert.equal(c.run("shelf.cards.has('3'.repeat(32))"),true);
     assert.equal(c.calls.length,8);
+});
+
+test('a file picked for an earlier conversation is not sent to the new one',async()=>{
+    const c=await shelf();
+    const picker=c.node('media-file');
+    picker.click=()=>{};
+    c.node('media-upload').onclick();
+    c.run("currentSession='y';shelf.changed()");
+    picker.files=[{name:'report.txt',size:7}];
+    picker.onchange();
+    assert.equal(c.calls.length,2);
+    assert.match(c.node('media-action-status').textContent,/Conversation changed/);
+    c.node('media-upload').onclick();
+    picker.onchange();
+    assert.equal(c.calls[2].options.method,'PUT');
+    assert.match(c.calls[2].path,/^\/sessions\/y\/media\//);
 });
 
 test('hidden pages do not poll; timeout changes only the shelf status',async()=>{

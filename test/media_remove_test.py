@@ -1,4 +1,4 @@
-"""Removing pins reclaims copies without touching source files or live streams."""
+"""Trash preserves copies until explicitly emptied."""
 
 import asyncio
 
@@ -12,7 +12,7 @@ from test.media_test import PNG, upload
 
 
 @pytest.mark.asyncio
-async def test_remove_is_session_scoped_idempotent_and_survives_restart(
+async def test_trash_and_restore_survive_restart_without_touching_original(
     harness, tmp_path
 ):
     root, cfg, client, event, release = harness
@@ -28,34 +28,40 @@ async def test_remove_is_session_scoped_idempotent_and_survives_restart(
     assert response.headers["cache-control"] == "private, no-store"
     assert source.read_bytes() == PNG
     assert not (root / "x/.media" / item["id"]).exists()
-    tombstone = root / "x/.media" / (".removed-" + item["id"])
-    assert not (tombstone / "data").exists()
     after = (await client.get("/sessions/x/media")).json()
-    assert after["media"] == [] and after["revision"] != before["revision"]
+    assert after["media"] == [] and after["trash"] == [item]
+    assert after["revision"] != before["revision"]
     for url in (path, item["url"], item["download_url"]):
         assert (await client.get(url)).status_code == 404
     assert (await client.delete(path)).status_code == 204
     owner = main.delivery_owners.pop(str(root.resolve()))
     await owner.close()
-    assert (await client.get("/sessions/x/media")).json()["media"] == []
-    assert (await upload(client)).status_code == 410
-    assert (await upload(client, number=2)).status_code == 201
+    assert (await client.get("/sessions/x/media")).json()["trash"] == [item]
+    assert (await upload(client)).status_code == 409
+    assert (await client.post(path + "/restore")).status_code == 204
+    assert (await client.get(path)).json()["media"] == item
+    assert (await client.get(item["url"])).content == PNG
     assert not (root / "x/chat_history.json").exists()
 
 
 @pytest.mark.asyncio
-async def test_removing_pin_frees_shelf_quota(harness, monkeypatch):
+async def test_only_emptying_trash_frees_shelf_quota(harness, monkeypatch):
     root, cfg, client, event, release = harness
     monkeypatch.setattr(media, "MAX_ITEMS", 1)
     monkeypatch.setattr(media, "MAX_SESSION_BYTES", len(PNG))
     item = (await upload(client)).json()["media"]
     assert (await upload(client, number=2)).status_code == 409
     assert (await client.delete("/sessions/x/media/" + item["id"])).status_code == 204
+    assert (await upload(client, number=2)).status_code == 409
+    assert (
+        await client.post("/sessions/x/media/trash/empty", json={"ids": [item["id"]]})
+    ).status_code == 204
+    assert not (root / "x/.media" / (".removed-" + item["id"]) / "data").exists()
     assert (await upload(client, number=2)).status_code == 201
 
 
 @pytest.mark.asyncio
-async def test_open_stream_finishes_after_pin_is_removed(harness):
+async def test_open_stream_finishes_after_pin_is_purged(harness):
     root, cfg, client, event, release = harness
     item = (await upload(client)).json()["media"]
     scope = {
@@ -66,6 +72,9 @@ async def test_open_stream_finishes_after_pin_is_removed(harness):
     }
     response = main.get_media_store().content("x", item["id"], Request(scope))
     assert (await client.delete("/sessions/x/media/" + item["id"])).status_code == 204
+    assert (
+        await client.post("/sessions/x/media/trash/empty", json={"ids": [item["id"]]})
+    ).status_code == 204
     body = []
 
     async def receive():
@@ -97,9 +106,39 @@ async def test_inflight_replay_cannot_resurrect_removed_pin(harness):
     )
     await ready.wait()
     assert (await client.delete(path)).status_code == 204
+    assert (
+        await client.post("/sessions/x/media/trash/empty", json={"ids": [item["id"]]})
+    ).status_code == 204
     gate.set()
     assert (await pending).status_code == 410
     assert (await client.get("/sessions/x/media")).json()["media"] == []
+
+
+@pytest.mark.asyncio
+async def test_empty_only_clears_reviewed_trash(harness):
+    _, _, client, _, _ = harness
+    first = (await upload(client)).json()["media"]["id"]
+    later = (await upload(client, number=2)).json()["media"]["id"]
+    other = (await upload(client, sid="y")).json()["media"]["id"]
+    base = "/sessions/x/media"
+    await client.delete(f"{base}/{first}")
+    reviewed = [item["id"] for item in (await client.get(base)).json()["trash"]]
+    await client.delete(f"{base}/{later}")
+    await client.delete(f"/sessions/y/media/{other}")
+    # A pin restored by another browser cannot be purged from a stale view.
+    await client.post(f"{base}/{first}/restore")
+    assert (
+        await client.post(base + "/trash/empty", json={"ids": reviewed})
+    ).status_code == 409
+    assert (await client.get(f"{base}/{first}")).status_code == 200
+    await client.delete(f"{base}/{first}")
+    assert (
+        await client.post(base + "/trash/empty", json={"ids": reviewed})
+    ).status_code == 204
+    assert [item["id"] for item in (await client.get(base)).json()["trash"]] == [later]
+    assert [
+        item["id"] for item in (await client.get("/sessions/y/media")).json()["trash"]
+    ] == [other]
 
 
 @pytest.mark.asyncio

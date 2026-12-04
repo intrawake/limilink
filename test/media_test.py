@@ -114,6 +114,33 @@ async def test_executable_or_unrecognized_content_is_not_pinned(harness, name, d
 
 
 @pytest.mark.asyncio
+async def test_browser_upload_keeps_exact_bytes_but_never_serves_unknown_files_inline(
+    harness,
+):
+    root, _, client, _, _ = harness
+    rid = "a" * 32
+    data = b"<!doctype html><script>document.write('uploaded content')</script>"
+    path = f"/sessions/x/media/{rid}"
+    upload = await client.put(
+        path,
+        params={"filename": "looks-safe.png", "allow_file": "true"},
+        content=data,
+        headers={"Content-Type": "text/html"},
+    )
+    assert upload.status_code == 201
+    item = upload.json()["media"]
+    assert (root / "x/.media" / rid / "data").read_bytes() == data
+    assert not (root / "x/chat_history.json").exists()
+    for method in ("GET", "HEAD"):
+        response = await client.request(method, item["url"])
+        assert response.status_code == 200
+        assert response.content == (data if method == "GET" else b"")
+        assert response.headers["content-type"] == "application/octet-stream"
+        assert response.headers["content-disposition"].startswith("attachment;")
+        assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.asyncio
 async def test_assistant_can_pin_while_its_turn_owns_execution_fence(harness):
     root, cfg, client, event, release = harness
     active = await submit(client, "active writer", 1)

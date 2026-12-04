@@ -31,7 +31,9 @@ MAX_UPLOADS = 2
 UPLOAD_SECONDS = 120
 PREFIX_BYTES = 65536
 PRIVATE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+DOWNLOAD_ONLY = "application/octet-stream"
 MIMES = {
+    DOWNLOAD_ONLY,
     "image/png",
     "image/jpeg",
     "image/gif",
@@ -225,9 +227,26 @@ def metadata_at(directory, rid, sid):
     return public(sid, value)
 
 
-def metadata(parent, rid, sid):
+def metadata(parent, rid, sid, *, trashed=False):
     with ExitStack() as stack:
-        return metadata_at(open_dir(stack, parent, rid), rid, sid)
+        name = ".trash-" + rid if trashed else rid
+        return metadata_at(open_dir(stack, parent, name), rid, sid)
+
+
+def exists(directory, name):
+    try:
+        os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def reclaim(publication):
+    try:
+        os.unlink("data", dir_fd=publication)
+    except FileNotFoundError:
+        return
+    os.fsync(publication)
 
 
 class MediaStream(StreamingResponse):
@@ -243,7 +262,9 @@ class MediaStream(StreamingResponse):
             "Accept-Ranges": "bytes",
             "ETag": tag,
             "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self'; media-src 'self'",
-            "Content-Disposition": ("attachment" if download else "inline")
+            "Content-Disposition": (
+                "attachment" if download or item["mime"] == DOWNLOAD_ONLY else "inline"
+            )
             + "; filename=\"media\"; filename*=UTF-8''"
             + quote(item["name"], safe=""),
         }
@@ -330,29 +351,37 @@ class MediaStore:
             yield stack, directory, session
 
     def records(self, directory, sid):
+        shelf = {"media": [], "trash": []}
         if directory is None:
-            return []
-        items = []
+            return shelf
+        seen = set()
         for name in os.listdir(directory):
             if re.fullmatch(r"\.(?:stage|removed)-[0-9a-f]{32}", name):
                 continue
-            if not re.fullmatch(r"[0-9a-f]{32}", name):
+            rid = name.removeprefix(".trash-")
+            if not re.fullmatch(r"[0-9a-f]{32}", rid) or rid in seen:
                 fail(409, "Media storage contains an unverified entry")
-            items.append(metadata(directory, name, sid))
-            if len(items) > MAX_ITEMS:
+            seen.add(rid)
+            if len(seen) > MAX_ITEMS:
                 fail(409, "Media shelf exceeds its verified item limit")
-        return sorted(items, key=lambda value: (value["created_at"], value["id"]))
+            trashed = name != rid
+            shelf["trash" if trashed else "media"].append(
+                metadata(directory, rid, sid, trashed=trashed)
+            )
+        for items in shelf.values():
+            items.sort(key=lambda value: (value["created_at"], value["id"]))
+        return shelf
 
     def listing(self, sid, revision=None):
         with self.scope(sid) as (_, directory, _session), self.lock(sid):
-            items = self.records(directory, sid)
+            shelf = self.records(directory, sid)
             current = hashlib.sha256(
-                json.dumps(items, sort_keys=True).encode()
+                json.dumps(shelf, sort_keys=True).encode()
             ).hexdigest()
             return (
                 {"revision": current, "unchanged": True}
                 if revision == current
-                else {"revision": current, "media": items}
+                else {"revision": current, **shelf}
             )
 
     def lookup(self, sid, rid):
@@ -362,29 +391,48 @@ class MediaStore:
                 fail(404, "Media publication not found")
             return metadata(directory, rid, sid)
 
-    def remove(self, sid, rid):
+    def move(self, sid, rid, *, restore=False):
         identity(rid)
-        with self.scope(sid) as (_, directory, session), self.gate, self.lock(sid):
+        with self.scope(sid) as (_, directory, _), self.gate, self.lock(sid):
             if directory is None:
                 fail(404, "Media publication not found")
-            removed = ".removed-" + rid
-            with ExitStack() as stack:
-                try:
-                    publication = open_dir(stack, directory, removed)
-                except FileNotFoundError:
-                    publication = open_dir(stack, directory, rid)
-                    metadata_at(publication, rid, sid)
-                    # Atomically hide the pin before reclaiming its copied bytes.
-                    os.rename(rid, removed, src_dir_fd=directory, dst_dir_fd=directory)
-                os.fsync(directory)
-                os.fsync(session)
-                try:
-                    os.unlink("data", dir_fd=publication)
-                except FileNotFoundError:
-                    pass
-                os.fsync(publication)
-                # Retain the small metadata tombstone: an old upload retry must
-                # never resurrect a pin the user explicitly removed.
+            trash = ".trash-" + rid
+            source, target = (trash, rid) if restore else (rid, trash)
+            if exists(directory, target):
+                if exists(directory, source):
+                    fail(409, "Media has conflicting active and trash entries")
+                metadata(directory, rid, sid, trashed=not restore)
+                return
+            metadata(directory, rid, sid, trashed=restore)
+            os.rename(source, target, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+
+    def empty_trash(self, sid, ids):
+        ids = list(dict.fromkeys(identity(rid) for rid in ids))
+        with self.scope(sid) as (_, directory, _), self.gate, self.lock(sid):
+            if directory is None:
+                fail(409, "Trash changed; review it again")
+            for rid in ids:
+                if exists(directory, rid) or not (
+                    exists(directory, ".trash-" + rid)
+                    or exists(directory, ".removed-" + rid)
+                ):
+                    fail(409, "Trash changed; review it again")
+            for rid in ids:
+                trash, removed = ".trash-" + rid, ".removed-" + rid
+                with ExitStack() as stack:
+                    if exists(directory, trash):
+                        if exists(directory, removed):
+                            fail(409, "Media has conflicting trash and removal entries")
+                        publication = open_dir(stack, directory, trash)
+                        metadata_at(publication, rid, sid)
+                        os.rename(
+                            trash, removed, src_dir_fd=directory, dst_dir_fd=directory
+                        )
+                        os.fsync(directory)
+                    else:
+                        publication = open_dir(stack, directory, removed)
+                    reclaim(publication)
 
     def content(self, sid, rid, request, download=False):
         identity(rid)
@@ -404,7 +452,7 @@ class MediaStore:
             response.ownership = setup.pop_all()
             return response
 
-    async def upload(self, sid, rid, name, request):
+    async def upload(self, sid, rid, name, request, *, allow_file=False):
         identity(rid)
         name = filename(name)
         if request.headers.get("content-encoding", "identity").lower() != "identity":
@@ -426,6 +474,9 @@ class MediaStore:
                         for old in os.listdir(directory):
                             if re.fullmatch(r"\.stage-[0-9a-f]{32}", old):
                                 shutil.rmtree(old, dir_fd=directory)
+                            elif re.fullmatch(r"\.removed-[0-9a-f]{32}", old):
+                                with ExitStack() as stack:
+                                    reclaim(open_dir(stack, directory, old))
                         self.cleaned.add(sid)
                 stage = ".stage-" + uuid.uuid4().hex
                 os.mkdir(stage, 0o700, dir_fd=directory)
@@ -458,7 +509,12 @@ class MediaStore:
                                     output.write(chunk)
                             if declared is not None and size != int(declared):
                                 fail(400, "Uploaded bytes disagree with Content-Length")
-                            mime = recognize(prefix, tail, size)
+                            try:
+                                mime = recognize(prefix, tail, size)
+                            except HTTPException as exc:
+                                if exc.status_code != 415 or not allow_file or not size:
+                                    raise
+                                mime = DOWNLOAD_ONLY
                             output.flush()
                             os.fsync(output.fileno())
                         item = {
@@ -494,22 +550,18 @@ class MediaStore:
                                     "Service closed before media commit; observe publication ID",
                                 )
                             self.owner.validate_session(sid)
-                            try:
-                                os.stat(
-                                    ".removed-" + rid,
-                                    dir_fd=directory,
-                                    follow_symlinks=False,
-                                )
-                            except FileNotFoundError:
-                                pass
-                            else:
+                            if exists(directory, ".removed-" + rid):
                                 fail(
                                     410,
                                     "This pin was removed; use a new publication ID",
                                 )
-                            items = self.records(directory, sid)
+                            if exists(directory, ".trash-" + rid):
+                                fail(409, "This pin is in Trash; restore it instead")
+                            shelf = self.records(directory, sid)
+                            items = shelf["media"] + shelf["trash"]
                             old = next(
-                                (item for item in items if item["id"] == rid), None
+                                (item for item in shelf["media"] if item["id"] == rid),
+                                None,
                             )
                             if old is not None:
                                 if any(

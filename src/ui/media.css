@@ -2,7 +2,14 @@
 #media-toggle[aria-expanded="true"] { color: #ffd2ce; border-color: #78505b; background: #302a32; }
 #session-media { width: 380px; flex: 0 0 380px; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); font-size: 13px; }
 #media-body { overflow: auto; min-height: 0; padding: 14px 12px 24px; scrollbar-gutter: stable; }
-#media-status { margin: 0 0 14px; color: var(--muted); overflow-wrap: anywhere; }
+#media-upload { margin-bottom: 10px; }
+#media-status, #media-action-status { margin: 0 0 14px; color: var(--muted); overflow-wrap: anywhere; }
+#media-status:empty, #media-action-status:empty { margin: 0; }
+#media-trash { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 12px; }
+#media-trash summary { cursor: pointer; }
+#media-trash-items { padding-left: 20px; overflow-wrap: anywhere; }
+#media-trash-items li { margin: 8px 0; }
+#media-trash-items button { margin-left: 8px; }
 #media-items { display: flex; flex-direction: column; gap: 20px; }
 #media-items figure { margin: 0; min-width: 0; }
 #media-items img { display: block; max-width: 100%; max-height: 45svh; object-fit: contain; }
@@ -10,7 +17,7 @@
 #media-items figcaption { margin: 6px 0; overflow-wrap: anywhere; }
 #media-items small { display: block; margin: 6px 0; color: var(--muted); }
 #media-items a { color: #9cbcff; }
-#media-items .media-actions { display: flex; align-items: center; gap: 12px; }
+#media-items .media-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 #media-backdrop { position: fixed; inset: 0; z-index: 11; background: #080a0eb3; border: none; }
 @media (max-width: 1180px) {
     #session-media { position: fixed; inset: 0 0 0 auto; z-index: 12; width: min(400px, calc(100vw - 32px)); }

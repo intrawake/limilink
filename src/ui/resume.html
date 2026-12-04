@@ -69,8 +69,16 @@
                 <button id="media-close" class="icon-button" aria-label="Close pins">×</button>
             </div>
             <div id="media-body">
+                <button id="media-upload" class="quiet-button" type="button">Upload</button>
+                <input id="media-file" type="file" hidden>
+                <p id="media-action-status" role="status"></p>
                 <p id="media-status" role="status"></p>
-                <div id="media-items" aria-label="Session images and audio"></div>
+                <div id="media-items" aria-label="Pinned files"></div>
+                <details id="media-trash" hidden>
+                    <summary id="media-trash-label">Trash</summary>
+                    <ul id="media-trash-items"></ul>
+                    <button id="media-empty" class="quiet-button" type="button">Empty Trash</button>
+                </details>
             </div>
         </aside>
         <button id="activity-backdrop" aria-label="Close activity" tabindex="-1" hidden></button>
