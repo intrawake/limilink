@@ -106,7 +106,7 @@ def main():
         config = root / "config.sxpb"
         config.write_text(
             "(agent_by_alias () (fixture (harness pi) (model fixture/chat)))\n"
-            f"(pi_agent_exepath {wrapper})\n(pi_live_chat +true)\n"
+            f"(pi_agent_exepath {wrapper})\n"
         )
         os.environ.update(
             LIMILINK_CONFIG=str(config), LIMILINK_SESSIONS_DIR=str(sessions)

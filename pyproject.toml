@@ -9,7 +9,7 @@ dependencies = [
     "fastapi>=0.111.0",
     "uvicorn>=0.29.0",
     "httpx2>=2.5.0",
-    "sxpb @ git+https://github.com/sxproto/sxpb-py.git@c13d27a8fdc582d5d4175aad43f8781c84f2d883",
+    "sxpb @ git+https://github.com/sxproto/sxpb-py.git@8ca37722541316f42d52eda9a3a3049098591898",
     "aiofiles>=25.1.0",
 ]
 

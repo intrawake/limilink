@@ -1,19 +1,20 @@
 from __future__ import annotations
 
 import aiofiles
+import json
 import os
 import shutil
 import sys
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from main import app, ensure_session_initialized, reconcile_session_symlinks
-from test.pi_output_fixture import pi_stdout
+from test.pi_rpc_fixture import pi_reply
 
 client = TestClient(app)
 
@@ -72,9 +73,7 @@ def test_delete_session():
 @patch("main.asyncio.create_subprocess_exec")
 async def test_chat_endpoint_invokes_pi(mock_exec, test_sessions_dir):
     # Setup mock subprocess
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response from pi"), b"")
+    mock_process = pi_reply("mocked response from pi")
     mock_exec.return_value = mock_process
 
     preset_config_path = os.path.abspath(
@@ -105,8 +104,8 @@ async def test_chat_endpoint_invokes_pi(mock_exec, test_sessions_dir):
     assert "--model" in called_args
     # We expect auto as it's the default in the preset config
     assert "auto" in called_args
-    assert "-p" in called_args
-    assert "hello test" in called_args
+    prompt = json.loads(mock_process.stdin.write.call_args.args[0])
+    assert prompt["message"] == "hello test"
 
     assert mock_exec.call_args[1]["cwd"] == session_path
 
@@ -261,9 +260,7 @@ def test_create_session_with_agent_symlinks(test_sessions_dir):
 @pytest.mark.asyncio
 @patch("main.asyncio.create_subprocess_exec")
 async def test_model_switching(mock_exec):
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response"), b"")
+    mock_process = pi_reply("mocked response")
     mock_exec.return_value = mock_process
 
     session_id = "test_model_session"
@@ -311,9 +308,7 @@ async def test_continue_flag_injection(mock_exec, mock_load_config):
     )
 
     # Setup mock subprocess
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response"), b"")
+    mock_process = pi_reply("mocked response")
     mock_exec.return_value = mock_process
 
     session_id = "test_resume_session"
@@ -354,9 +349,7 @@ async def test_pi_harness_passes_approve(mock_exec, mock_load_config):
         "/test/config/dir",
     )
 
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response"), b"")
+    mock_process = pi_reply("mocked response")
     mock_exec.return_value = mock_process
 
     with TestClient(app) as c:
@@ -377,7 +370,7 @@ async def test_pi_harness_passes_approve(mock_exec, mock_load_config):
 @patch("main.load_config")
 @patch("main.asyncio.create_subprocess_exec")
 async def test_pi_readonly_restricts_tools(mock_exec, mock_load_config):
-    """Pi readonly_mode_on should pass --no-tools --tools read,search_web instead of --approve."""
+    """Pi read-only mode should expose only allowed tools, including early replies."""
     mock_load_config.return_value = (
         {
             "agent_by_alias": {
@@ -393,9 +386,7 @@ async def test_pi_readonly_restricts_tools(mock_exec, mock_load_config):
         "/test/config/dir",
     )
 
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response"), b"")
+    mock_process = pi_reply("mocked response")
     mock_exec.return_value = mock_process
 
     with TestClient(app) as c:
@@ -410,7 +401,7 @@ async def test_pi_readonly_restricts_tools(mock_exec, mock_load_config):
     assert "--no-tools" in called_args
     assert "--tools" in called_args
     tools_idx = list(called_args).index("--tools")
-    assert called_args[tools_idx + 1] == "read,grep,find,ls"
+    assert called_args[tools_idx + 1] == "read,grep,find,ls,early_reply"
     assert "--approve" not in called_args
 
 
@@ -424,9 +415,7 @@ async def test_pi_directory_creation_on_chat(test_sessions_dir):
         shutil.rmtree(session_path)
 
     with patch("main.asyncio.create_subprocess_exec") as mock_exec:
-        mock_process = AsyncMock()
-        mock_process.returncode = 0
-        mock_process.communicate.return_value = (pi_stdout("ok"), b"")
+        mock_process = pi_reply("ok")
         mock_exec.return_value = mock_process
 
         with TestClient(app) as c:
@@ -449,9 +438,7 @@ async def test_tmpdir_isolation_and_cleanup(mock_exec, test_sessions_dir):
     <session>/tmp/ instead of polluting the system /tmp, and that directory
     is wiped after every chat request completes.
     """
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("ok"), b"")
+    mock_process = pi_reply("ok")
     mock_exec.return_value = mock_process
 
     session_id = "test_tmpdir_session"
@@ -479,9 +466,7 @@ async def test_tmpdir_isolation_and_cleanup(mock_exec, test_sessions_dir):
 @patch("main.asyncio.create_subprocess_exec")
 async def test_session_delete_cleans_tmpdir(mock_exec, test_sessions_dir):
     """Deleting a session removes its tmp/ directory."""
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("ok"), b"")
+    mock_process = pi_reply("ok")
     mock_exec.return_value = mock_process
 
     session_id = "test_delete_tmpdir_session"
@@ -513,9 +498,7 @@ async def test_session_delete_cleans_tmpdir(mock_exec, test_sessions_dir):
 @patch("main.asyncio.create_subprocess_exec")
 async def test_env_vars_canonical_env_dict(mock_exec, mock_load_config):
     """The top-level ``env_dict`` is injected."""
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response"), b"")
+    mock_process = pi_reply("mocked response")
     mock_exec.return_value = mock_process
 
     mock_load_config.return_value = (
@@ -539,9 +522,7 @@ async def test_env_vars_canonical_env_dict(mock_exec, mock_load_config):
 @pytest.mark.asyncio
 @patch("main.asyncio.create_subprocess_exec")
 async def test_env_command(mock_exec):
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response"), b"")
+    mock_process = pi_reply("mocked response")
     mock_exec.return_value = mock_process
 
     session_id = "test_env_command_session"

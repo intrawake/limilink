@@ -27,26 +27,49 @@ async def harness(test_sessions_dir, tmp_path, monkeypatch):
 import json, os, socket, sys
 from pathlib import Path
 p = Path.cwd()
-rpc = "rpc" in sys.argv
-message = json.loads(sys.stdin.readline()).get("customInstructions", "compact") if rpc else sys.argv[-1]
-control = p / ("control-" + str(os.getpid()))
-os.mkfifo(control)
-fd = os.open(control, os.O_RDWR)
-event = dict(session=p.name, message=message, pid=os.getpid(), rpc=rpc,
-             model=sys.argv[sys.argv.index("--model")+1], marker=os.environ.get("MARKER"),
-             thinking=sys.argv[sys.argv.index("--thinking")+1] if "--thinking" in sys.argv else None)
-with open(p / "starts", "a") as f: f.write(json.dumps(event)+"\\n")
+assert sys.argv[sys.argv.index("--mode")+1] == "rpc"
 s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-s.sendto(json.dumps(event).encode(), "\\0" + os.environ["DELIVERY_EVENTS"])
-os.read(fd, 1)
-if message in ("fail", "empty"):
-    sys.exit(1 if message == "fail" else 0)
-if rpc:
-    print(json.dumps(dict(type="response", command="compact", success=True, data=dict(summary="ok"))), flush=True)
-else:
-    assert sys.argv[sys.argv.index('--mode')+1] == 'json'
-    print(json.dumps(dict(type='message_end',message=dict(role='assistant',stopReason='stop',content=[dict(type='text',text='reply: '+message)]))),flush=True)
-    print(json.dumps(dict(type='agent_settled',aborted=False)),flush=True)
+
+def emit(**event):
+    print(json.dumps(event), flush=True)
+
+def ack(request, disposition):
+    emit(type="response", command="prompt", id=request["id"], success=True,
+         data=dict(disposition=disposition))
+
+for index, line in enumerate(sys.stdin):
+    request = json.loads(line)
+    compact = request["type"] == "compact"
+    message = request.get("customInstructions", "compact") if compact else request["message"]
+    control = f"control-{os.getpid()}-{index}"
+    os.mkfifo(p / control)
+    fd = os.open(p / control, os.O_RDWR)
+    event = dict(session=p.name, message=message, pid=os.getpid(), control=control,
+                 model=sys.argv[sys.argv.index("--model")+1], marker=os.environ.get("MARKER"),
+                 thinking=sys.argv[sys.argv.index("--thinking")+1] if "--thinking" in sys.argv else None)
+    with open(p / "starts", "a") as f: f.write(json.dumps(event)+"\\n")
+    if message == "steerable":
+        ack(request, "started")
+        emit(type="entry_appended", entry=dict(type="custom", customType="limilink.early_reply",
+                                               data=dict(text="Still working")))
+    s.sendto(json.dumps(event).encode(), "\\0" + os.environ["DELIVERY_EVENTS"])
+    os.read(fd, 1)
+    os.close(fd)
+    if compact:
+        emit(type="response", command="compact", success=True, data=dict(summary="ok"))
+        continue
+    if message == "steerable":
+        steer = json.loads(sys.stdin.readline())
+        assert steer["streamingBehavior"] == "steer"
+        ack(steer, "queued")
+        message = steer["message"]
+    else:
+        ack(request, "started")
+    if message in ("fail", "empty"):
+        sys.exit(1 if message == "fail" else 0)
+    emit(type="message_end",message=dict(role="assistant",stopReason="stop",
+                                         content=[dict(type="text",text="reply: "+message)]))
+    emit(type="agent_settled",aborted=False)
 """)
     agent.chmod(0o700)
     cfg = {
@@ -70,7 +93,7 @@ else:
         return json.loads(data)
 
     def release(e):
-        fd = os.open(root / e["session"] / ("control-" + str(e["pid"])), os.O_WRONLY)
+        fd = os.open(root / e["session"] / e["control"], os.O_WRONLY)
         os.write(fd, b"x")
         os.close(fd)
 
@@ -106,6 +129,36 @@ async def terminal(client, op):
             if result["state"] not in ("queued", "running"):
                 return result
             await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_send_steers_after_an_early_reply_without_a_config_flag(harness):
+    root, _, client, event, release = harness
+    first = await submit(client, "steerable", 1)
+    held = await event()
+    async with asyncio.timeout(10):
+        while True:
+            snapshot = (await client.get("/sessions/x/snapshot")).json()
+            if any(item["content"] == "Still working" for item in snapshot["history"]):
+                break
+            await asyncio.sleep(0.5)
+    assert (await client.get(f"/sessions/x/operations/{first['id']}")).json()[
+        "operation"
+    ]["state"] == "running"
+    steer = await submit(client, "Use the second option", 2)
+    release(held)
+
+    assert (await terminal(client, steer))["state"] == "succeeded"
+    result = await terminal(client, first)
+    assert result["outcome"]["body"]["reply"] == "reply: Use the second option"
+    history = json.loads((root / "x/chat_history.json").read_text())
+    assert [item["content"] for item in history] == [
+        "steerable",
+        "Still working",
+        "Use the second option",
+        "reply: Use the second option",
+    ]
+    assert len((root / "x/starts").read_text().splitlines()) == 1
 
 
 @pytest.mark.asyncio
@@ -222,11 +275,13 @@ async def test_turn_settings_cross_session_and_replay(harness):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("message", ["fail", "empty"])
-async def test_side_effect_failure_never_retries(harness, message):
+async def test_pi_exit_before_settlement_never_retries(harness, message):
     root, cfg, client, event, release = harness
     a = await submit(client, message, 1)
     release(await event())
-    assert (await terminal(client, a))["state"] == "failed"
+    result = await terminal(client, a)
+    assert result["state"] == "indeterminate"
+    assert result["message"] == message
     assert len((root / "x/starts").read_text().splitlines()) == 1
     assert (
         await client.post(
@@ -461,7 +516,7 @@ async def test_storage_failure_never_spawns_or_advances_unsafe_lane(
         a = await submit(client, "a", 1)
         if phase == "result":
             held = await event()
-            b = await submit(client, "must wait", 2)
+            b = await submit(client, "!model must-wait", 2)
             release(held)
         result = await terminal(client, a)
         assert result["state"] == "indeterminate"
@@ -475,9 +530,7 @@ async def test_storage_failure_never_spawns_or_advances_unsafe_lane(
             assert not (root / "x/starts").exists()
         else:
             assert len((root / "x/starts").read_text().splitlines()) == 1
-            assert (await client.get(f"/sessions/x/operations/{b['id']}")).json()[
-                "operation"
-            ]["state"] == "interrupted_not_started"
+            assert (await terminal(client, b))["state"] == "interrupted_not_started"
 
 
 @pytest.mark.asyncio
@@ -553,8 +606,12 @@ async def test_notify_raw_delivery_skips_busy_reasoning_and_uses_owner_when_idle
     await main.run_notifyme_task("x", "raw while busy")
     assert main.dequeue_unread_messages(str(root / "x")) == ["raw while busy"]
     assert len((root / "x/starts").read_text().splitlines()) == 1
+    # RPC publishes the reply before reaping Pi. Wait until the writer is idle.
+    writer = main.get_delivery_owner().lane("x").task
+    assert writer is not None
     release(held)
-    await terminal(client, a)
+    await asyncio.wait_for(asyncio.shield(writer), 10)
+    assert (await terminal(client, a))["state"] == "succeeded"
     notification = asyncio.create_task(main.run_notifyme_task("x", "idle notification"))
     reasoning = await event()
     release(reasoning)

@@ -4,7 +4,13 @@ import asyncio
 import json
 from collections.abc import Callable
 
-from pi_output import PiResponseError
+
+class PiResponseError(ValueError):
+    def __init__(self, error_message: object) -> None:
+        super().__init__("Pi reported a failed assistant response.")
+        self.error_message = (
+            error_message if isinstance(error_message, str) else "Request failed"
+        )
 
 
 class LiveChat:

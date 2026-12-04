@@ -3,13 +3,13 @@
 import json
 import os
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 import main
-from test.pi_output_fixture import pi_stdout
+from test.pi_rpc_fixture import pi_reply
 from session_activity import MAX_BYTES, activity_snapshot
 from session_lease import session_lease
 
@@ -392,7 +392,7 @@ def test_missing_symlink_fifo_and_read_failures_are_safe(recorded):
         assert not activity_snapshot(path, True)["available"]
 
 
-def test_agent_launch_uses_one_shot_json_and_binds_observer_after_env_merges(
+def test_agent_launch_binds_observer_after_env_merges(
     recorded,
 ):
     path, _ = recorded
@@ -404,9 +404,7 @@ def test_agent_launch_uses_one_shot_json_and_binds_observer_after_env_merges(
         "agent_by_alias": {"pi-test": {"harness": "pi", "model": "fixture"}},
         "env_dict": {"LIMILINK_ACTIVITY_OWNER_CWD": "/wrong-owner"},
     }
-    process = AsyncMock()
-    process.returncode = 0
-    process.communicate.return_value = (pi_stdout("Normal reply"), b"")
+    process = pi_reply("Normal reply")
     with (
         patch("main.load_config", return_value=(config, str(owner.parent))),
         patch("main.asyncio.create_subprocess_exec", return_value=process) as spawn,
@@ -417,8 +415,6 @@ def test_agent_launch_uses_one_shot_json_and_binds_observer_after_env_merges(
         )
     assert response.json()["reply"] == "Normal reply"
     args = spawn.call_args.args
-    assert args[-2:] == ("-p", "hello")
-    assert args[args.index("--mode") + 1] == "json"
     extension = Path(args[args.index("--extension") + 1])
     assert extension.name == "activity-bridge.mjs" and extension.is_absolute()
     env = spawn.call_args.kwargs["env"]

@@ -15,33 +15,38 @@ import json, os, sys, time, uuid
 from pathlib import Path
 root = Path(os.environ['DELIVERY_FIXTURE'])
 session = Path.cwd().name
-rpc = '--mode' in sys.argv and sys.argv[sys.argv.index('--mode')+1] == 'rpc'
-message = '!compact' if rpc else sys.argv[-1]
-def event(kind):
+assert sys.argv[sys.argv.index('--mode')+1] == 'rpc'
+def event(kind, message):
     model = sys.argv[sys.argv.index('--model')+1] if '--model' in sys.argv else None
     record = {'kind':kind,'session':session,'message':message,'pid':os.getpid(),'model':model}
     fd=os.open(root/'events.jsonl',os.O_APPEND|os.O_CREAT|os.O_WRONLY,0o600)
     try: os.write(fd,(json.dumps(record)+'\\n').encode())
     finally: os.close(fd)
-if rpc:
-    request=json.loads(sys.stdin.readline())
-    assert request['type']=='compact'
-event('start')
-gate=root/('compact.gate' if rpc else 'normal.gate')
-if rpc or message.startswith('HOLD'):
-    while gate.exists(): time.sleep(.02)
-pi=Path('.pi/agent/session/fixture.jsonl')
-pi.parent.mkdir(parents=True,exist_ok=True)
-with pi.open('a') as out:
-    out.write(json.dumps({'type':'compaction' if rpc else 'message','id':uuid.uuid4().hex,'message':{'role':'user','content':message}})+'\\n')
-event('finish')
-if rpc:
-    print(json.dumps({'type':'response','command':'compact','success':True,'data':{'tokensBefore':1000,'estimatedTokensAfter':100,'summary':'Fixture compaction'}}),flush=True)
-    for line in sys.stdin: pass
-else:
-    assert sys.argv[sys.argv.index('--mode')+1] == 'json'
-    print(json.dumps({'type':'message_end','message':{'role':'assistant','stopReason':'stop','content':[{'type':'text','text':'Fixture '+message}]}}),flush=True)
-    print(json.dumps({'type':'agent_settled','aborted':False}),flush=True)
+def emit(**event):
+    print(json.dumps(event), flush=True)
+
+for line in sys.stdin:
+    request=json.loads(line)
+    compact=request['type']=='compact'
+    message='!compact' if compact else request['message']
+    event('start', message)
+    gate=root/('compact.gate' if compact else 'normal.gate')
+    if compact or message.startswith('HOLD'):
+        while gate.exists(): time.sleep(.02)
+    pi=Path('.pi/agent/session/fixture.jsonl')
+    pi.parent.mkdir(parents=True,exist_ok=True)
+    with pi.open('a') as out:
+        out.write(json.dumps({'type':'compaction' if compact else 'message','id':uuid.uuid4().hex,'message':{'role':'user','content':message}})+'\\n')
+    event('finish', message)
+    if compact:
+        emit(type='response',command='compact',success=True,
+             data=dict(tokensBefore=1000,estimatedTokensAfter=100,summary='Fixture compaction'))
+    else:
+        emit(type='response',command='prompt',id=request['id'],success=True,
+             data=dict(disposition='started'))
+        emit(type='message_end',message=dict(role='assistant',stopReason='stop',
+                                             content=[dict(type='text',text='Fixture '+message)]))
+        emit(type='agent_settled',aborted=False)
 """
 
 

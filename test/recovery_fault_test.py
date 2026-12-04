@@ -165,10 +165,10 @@ async def test_live_fault_settles_queued_waiters_but_recovery_never_releases_the
     root, cfg, client, event, release = harness
     active = await submit(client, "active", 1)
     held = await event()
-    queued = await submit(client, "never start", 2)
+    queued = await submit(client, "!model never-start", 2)
     owner = main.get_delivery_owner()
     queued_waiter = owner.lane("x").futures[queued["id"]]
-    # Existing in-flight adapter finishes, but terminal projection fails once.
+    # The turn finishes, but publishing its outcome fails.
     project = owner.project
 
     def fail_projection(record):

@@ -58,8 +58,7 @@ from delivery import (
     public,
 )
 from compact_rpc import CompactRPCError, compact_rpc
-from live_chat import LiveChat
-from pi_output import PiResponseError, pi_json_reply
+from live_chat import LiveChat, PiResponseError
 from session_lease import SessionLeaseBusy, pi_lease_command, session_lease
 from session_snapshot import cached_reply_evidence, history_snapshot
 from session_activity import activity_snapshot
@@ -1446,9 +1445,8 @@ async def _process_chat(
         env["PI_CODING_AGENT_DIR"] = pi_agent_dir
 
         # Build pi-agent args
-        is_readonly = preset.get("readonly_mode_on", False)
-        if is_readonly:
-            agent_args = ["--no-tools", "--tools", "read,grep,find,ls"]
+        if preset.get("readonly_mode_on", False):
+            agent_args = ["--no-tools", "--tools", "read,grep,find,ls,early_reply"]
         else:
             agent_args = ["--approve"]
         provider_name = preset.get("provider")
@@ -1500,20 +1498,8 @@ async def _process_chat(
 
         # Read-only observer: no change to prompting, stdout or process lifetime.
         _add_activity_observer(agent_args, env, session_path)
-        live_chat = cfg.get("pi_live_chat") is True
-        if live_chat:
-            extension = Path(__file__).resolve().parents[1] / "tool/early-reply.mjs"
-            agent_args += ["--extension", str(extension)]
-            if is_readonly:
-                agent_args[2] += ",early_reply"
-        cmd = (
-            [exepath, *agent_args, "--mode", "rpc"]
-            if live_chat
-            else [exepath, *agent_args, "--mode", "json", "-p", message]
-        )
-
-        # Append user message to history
-        append_user()
+        extension = Path(__file__).resolve().parents[1] / "tool/early-reply.mjs"
+        cmd = [exepath, *agent_args, "--extension", str(extension), "--mode", "rpc"]
 
         if tracer:
             span = trace.get_current_span()
@@ -1522,17 +1508,12 @@ async def _process_chat(
             span.set_attribute("limilink.message", message)
             span.set_attribute("limilink.model", current_model)
 
-        attempt = current_attempt.get()
-        assert attempt is not None
         spawn = asyncio.create_task(
             asyncio.create_subprocess_exec(
                 *pi_lease_command(cmd, lease_fd, attempt.fence_fd),
                 pass_fds=(lease_fd, attempt.fence_fd),
-                **(
-                    {"stdin": subprocess.PIPE, "limit": 16 * 1024 * 1024}
-                    if live_chat
-                    else {}
-                ),
+                stdin=subprocess.PIPE,
+                limit=16 * 1024 * 1024,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=session_path,
@@ -1544,32 +1525,30 @@ async def _process_chat(
         try:
             process = await asyncio.shield(spawn)
             attempt.register(process)
-            if live_chat:
-                assert attempt.record is not None and attempt.claim_steer is not None
-                assert attempt.finish_live is not None
-                attempt.live = True
-                driver = LiveChat(
-                    process,
-                    attempt.claim_steer,
-                    lambda item: publish_live_text(
-                        session_path, "user", item["message"], item["id"]
-                    ),
-                    lambda text: publish_live_text(
-                        session_path, "bot", text, uuid.uuid4().hex
-                    ),
-                    lambda item, steers, reply, error, pending: finish_live_round(
-                        attempt.finish_live, item, steers, reply, error, pending
-                    ),
-                )
-                attempt.live_offer = driver.offer
-                try:
-                    await driver.run(attempt.record)
-                except (ValueError, OSError):
-                    if not attempt.stop_requested:
-                        raise
-                    return "Agent process stopped."
-                return ""
-            stdout, stderr = await process.communicate()
+            assert attempt.record is not None and attempt.claim_steer is not None
+            assert attempt.finish_live is not None
+            attempt.live = True
+            driver = LiveChat(
+                process,
+                attempt.claim_steer,
+                lambda item: publish_live_text(
+                    session_path, "user", item["message"], item["id"]
+                ),
+                lambda text: publish_live_text(
+                    session_path, "bot", text, uuid.uuid4().hex
+                ),
+                lambda item, steers, reply, error, pending: finish_live_round(
+                    attempt.finish_live, item, steers, reply, error, pending
+                ),
+            )
+            attempt.live_offer = driver.offer
+            try:
+                await driver.run(attempt.record)
+            except (ValueError, OSError):
+                if not attempt.stop_requested:
+                    raise
+                return "Agent process stopped."
+            return ""
         finally:
             attempt.live_offer = None
             # A service shutdown cannot abandon an in-flight spawn. Settle the
@@ -1594,45 +1573,6 @@ async def _process_chat(
                         shutil.rmtree(entry_path)
                     else:
                         os.unlink(entry_path)
-
-        retcode = process.returncode
-        if retcode == 0:
-            try:
-                reply_text = pi_json_reply(stdout)
-            except PiResponseError as error:
-                # JSON mode carries request failures in events, not its exit code.
-                # Preserve the existing rate/auth/provider error classification.
-                retcode, stderr = 1, error.error_message.encode()
-            except ValueError as error:
-                raise HTTPException(500, f"Agent harness failed: {error}") from error
-        if retcode == 0:
-            reply_text = re.sub(r".*\n\[Thought: true\]", "", reply_text)
-            if not reply_text:
-                raise HTTPException(
-                    500,
-                    "Agent harness failed: pi-agent exited 0 but produced no output.",
-                )
-        elif retcode is not None and retcode < 0:
-            reply_text = f"Process terminated by signal {-retcode}."
-        else:
-            error_msg = stderr.decode().strip()
-            if "\n    at " in error_msg:
-                error_msg = error_msg.split("\n    at ")[0].strip()
-            if retcode == 173 or any(
-                value in error_msg
-                for value in ("429", "Rate limit", "TOO_MANY_REQUESTS")
-            ):
-                raise HTTPException(429, f"Rate limit exceeded: {error_msg}")
-            if retcode in (145, 147) or "auth" in error_msg.lower():
-                raise HTTPException(
-                    403 if retcode == 147 else 401, f"Authentication error: {error_msg}"
-                )
-            raise HTTPException(500, f"Agent harness failed: {error_msg}")
-
-        # Append bot reply to history
-        append_to_history(session_path, "bot", reply_text)
-
-        return reply_text
 
     except HTTPException:
         raise

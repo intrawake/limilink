@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from main import app
-from test.pi_output_fixture import pi_stdout
+from test.pi_rpc_fixture import pi_reply
 
 
 @pytest.fixture
@@ -28,9 +28,7 @@ def mock_config():
 @pytest.mark.asyncio
 @patch("main.asyncio.create_subprocess_exec")
 async def test_agent_switching(mock_exec, mock_config):
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response"), b"")
+    mock_process = pi_reply("mocked response")
     mock_exec.return_value = mock_process
 
     session_id = "test_agent_switch_session"
@@ -49,7 +47,7 @@ async def test_agent_switching(mock_exec, mock_config):
         assert response.status_code == 200
         assert "Agent switched to: pi-agent" in response.json()["reply"]
 
-        # Verify next chat uses the new agent and has correct argument order.
+        # Verify the next chat uses the new agent.
         response = c.post("/chat", json={"message": "hello", "session_id": session_id})
         assert response.status_code == 200
 
@@ -57,19 +55,8 @@ async def test_agent_switching(mock_exec, mock_config):
         mock_exec.assert_called_once()
         cmd = mock_exec.call_args[0]
 
-        # Proper order for pi-agent: [exe] [flags] -p [message]
-        # Flags like --model, --session-dir, --system-prompt MUST come before -p
-        cmd_list = list(cmd)
-        p_index = cmd_list.index("-p")
-
-        assert "--model" in cmd_list
-        assert cmd_list.index("--model") < p_index
-
-        assert "--session-dir" in cmd_list
-        assert cmd_list.index("--session-dir") < p_index
-
-        assert cmd_list[-1] == "hello"
-        assert cmd_list[-2] == "-p"
+        assert "--model" in cmd
+        assert "--session-dir" in cmd
 
 
 @pytest.mark.asyncio
@@ -147,9 +134,7 @@ async def test_agent_switch_reconciles_pi_resources(tmp_path, test_sessions_dir)
 @pytest.mark.asyncio
 @patch("main.asyncio.create_subprocess_exec")
 async def test_pi_agent_env_vars(mock_exec, mock_config):
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response"), b"")
+    mock_process = pi_reply("mocked response")
     mock_exec.return_value = mock_process
 
     session_id = "test_pi_agent_env_session"
@@ -251,9 +236,7 @@ async def test_reasoning_effort_set_and_query(
     """!reasoning_effort persists and is passed explicitly to Pi."""
     import os as _os
 
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("ok"), b"")
+    mock_process = pi_reply("ok")
     mock_exec.return_value = mock_process
 
     session_id = "test_reasoning_effort_set"
@@ -350,9 +333,7 @@ async def test_reasoning_effort_in_preset_writes_settings(
     """Pi session with reasoning_effort in preset writes settings.json on first run."""
     import os as _os
 
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("ok"), b"")
+    mock_process = pi_reply("ok")
     mock_exec.return_value = mock_process
 
     # Override the mock_config to include a preset with reasoning_effort

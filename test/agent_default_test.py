@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import os
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from main import app
-from test.pi_output_fixture import pi_stdout
+from test.pi_rpc_fixture import pi_reply
 
 
 @pytest.fixture
@@ -66,9 +66,7 @@ async def test_default_agent_is_first_in_agent_by_alias(
 ):
     """After a fresh session (no .agent_type file), !agent should report
     the *first* agent listed in agent_by_alias, not a hardcoded default."""
-    mock_process = AsyncMock()
-    mock_process.returncode = 0
-    mock_process.communicate.return_value = (pi_stdout("mocked response"), b"")
+    mock_process = pi_reply("mocked response")
     mock_exec.return_value = mock_process
 
     with TestClient(app) as c:
