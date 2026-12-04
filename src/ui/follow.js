@@ -1381,8 +1381,8 @@ function pumpAdmissions(id) {
 
 async function sendMessage() {
     const text = input.value;
+    if (!text.trim()) return;
     if (!currentSession) { notice('Choose a conversation first. Your draft is unchanged.'); return; }
-    if (!text.trim()) { notice('Write a message first.'); return; }
     if (!hasSendCapacity(currentSession, text)) {
         notice('Not sent: local saved-message limit reached. Restore or dismiss saved messages. Your draft is unchanged.');
         return;
