@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {controller} from './delivery_controller.mjs';
+import {controller, operation} from './delivery_controller.mjs';
 
 const snapshot = {recovery_required:true,token:'a'.repeat(64),uncertain_ids:['b'.repeat(32)],
     configuration:{agent:'pi-a',model:'model-a',reasoning_effort:null},warning:'Past effects remain unknown. No interrupted work will be retried.'};
@@ -74,16 +74,34 @@ test('lost acknowledgement response consumes review and never auto retries or se
     assert.equal(c.node('session-recovery').hidden,true);
 });
 
-test('discovery does not require an uncertain record inside the terminal window',async()=>{
+test('a server-reported pause stays visible if the next poll fails',async()=>{
     const c=await controller(); c.run('void syncOperations()'); await c.flush();
     c.calls[0].respond({operations:[],recovery_required:true}); await c.flush();
     assert.equal(c.node('session-recovery').hidden,false);
-    assert.equal(c.calls.length,1);
+    c.run('void syncOperations()'); await c.flush();
+    c.calls[1].reject(Error('network lost')); await c.flush();
+    assert.equal(c.node('session-recovery').hidden,false);
+    assert.match(c.node('recovery-status').textContent,/paused/);
 });
 
-test('listing failure still offers an explicit review route without inventing readiness',async()=>{
+test('a dropped poll does not show recovery in an idle or completed conversation',async()=>{
     const c=await controller(); c.run('void syncOperations()'); await c.flush();
-    c.calls[0].respond({detail:'receipt unreadable'},409); await c.flush();
+    c.calls[0].reject(Error('network lost')); await c.flush();
+    assert.equal(c.node('session-recovery').hidden,true);
+
+    await c.send('x','already delivered');
+    const post=c.calls[1];
+    post.respond({operation:operation(post,'succeeded',2,{outcome:{status:200,body:{reply:'ok'}}})}); await c.flush();
+    c.run('void syncOperations()'); await c.flush();
+    c.calls[2].reject(Error('network lost')); await c.flush();
+    assert.equal(c.node('session-recovery').hidden,true);
+    assert.equal(c.node('unconfirmed-send').hidden,true);
+    assert.equal(c.calls.filter(call=>call.options.method==='POST').length,1);
+});
+
+test('unverifiable server evidence still offers an explicit review route',async()=>{
+    const c=await controller(); c.run('void syncOperations()'); await c.flush();
+    c.calls[0].respond({code:'send_indeterminate',detail:'receipt unreadable'},409); await c.flush();
     assert.equal(c.node('session-recovery').hidden,false);
     assert.match(c.node('recovery-status').textContent,/unavailable/);
     assert.equal(c.node('confirm-recovery').hidden,true);

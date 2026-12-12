@@ -40,6 +40,7 @@ let connected = false;
 let checkingSnapshot = false;
 let historyReady = false;
 let sidebarBusy = false;
+let sidebarStale = true;
 let renameTarget = null;
 let dragSource = null;
 let namePress = null;
@@ -581,7 +582,18 @@ function applySessions(data) {
 }
 
 async function readSessions() {
-    applySessions(await api('/session-sidebar'));
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+        applySessions(await api('/session-sidebar', { signal: controller.signal }));
+        sidebarStale = false;
+    } finally { clearTimeout(timeout); }
+}
+
+async function selectAvailableSession() {
+    if (sessions.some(session => session.id === currentSession)) return;
+    const last = currentSession ? null : savedSession();
+    await selectSession(sessions.find(session => session.id === last)?.id ?? sessions[0]?.id ?? null, false);
 }
 
 function paintTrashCountdowns() {
@@ -612,11 +624,11 @@ async function refreshSessions(automatic = false) {
     if (!automatic) notice();
     try {
         await readSessions();
-        if (currentSession && !sessions.some(session => session.id === currentSession)) {
-            await selectSession(sessions[0]?.id || null, false);
-        }
-    } catch (error) { notice(`Could not refresh sessions: ${error.message}`); }
-    finally { setSidebarBusy(false); }
+        await selectAvailableSession();
+        if (!currentSession) connectionStatus();
+    } catch (error) {
+        if (!automatic) notice(`Could not refresh sessions: ${error.message}`);
+    } finally { setSidebarBusy(false); }
 }
 
 async function createSession() {
@@ -1231,12 +1243,13 @@ async function syncOperations(id = currentSession) {
                 }
             }
             return true;
-        } catch {
-            recoveryRequired.set(id, recoveryRequired.get(id) || 'unavailable');
-            showRecovery();
-            return false; // No usable state or automatic recovery is inferred.
-        }
-        finally {
+        } catch (error) {
+            if (valid() && error.unconfirmed && !recoveryRequired.get(id)) {
+                recoveryRequired.set(id, 'unavailable');
+                showRecovery();
+            }
+            return false;
+        } finally {
             clearTimeout(request.timeout);
             if (operationChecks.get(id) === request) operationChecks.delete(id);
         }
@@ -1251,6 +1264,7 @@ async function syncBackgroundOperations() {
 }
 
 function pollUpdates(options = {}) {
+    if (sidebarStale && historyView) refreshSessions(true);
     syncSnapshot(options);
     syncOperations();
     syncBackgroundOperations();
@@ -1264,6 +1278,7 @@ function startPolling() {
 }
 
 function pauseUpdates() {
+    sidebarStale = true;
     cancelNamePress();
     if (pollTimer !== null) clearInterval(pollTimer);
     pollTimer = null;
@@ -1432,9 +1447,16 @@ document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') pauseUpdates();
     else resumeUpdates();
 });
-window.addEventListener('pageshow', resumeUpdates);
+window.addEventListener('pageshow', event => {
+    if (event.persisted) sidebarStale = true;
+    resumeUpdates();
+});
 window.addEventListener('focus', resumeUpdates);
-window.addEventListener('online', () => { invalidateSnapshot(); resumeUpdates(); });
+window.addEventListener('online', () => {
+    sidebarStale = true;
+    invalidateSnapshot();
+    resumeUpdates();
+});
 byId('review-recovery').addEventListener('click', reviewRecovery);
 byId('acknowledge-recovery').addEventListener('change', showRecovery);
 byId('confirm-recovery').addEventListener('click', confirmRecovery);
@@ -1511,10 +1533,11 @@ async function initialize() {
         restoreOperations();
         await readSessions();
         readSucceeded = true;
-        const last = savedSession();
-        if (sessions.length) await selectSession(sessions.some(session => session.id === last) ? last : sessions[0].id, false);
-    } catch (error) { notice(`Could not load sessions: ${error.message}`); }
-    finally { setSidebarBusy(false); startPolling(); syncReplyBatch(); }
+        await selectAvailableSession();
+    } catch (error) {
+        if (historyView && sidebarStale) connectionStatus('Could not load conversations. Reconnecting…');
+        else notice(`Could not load sessions: ${error.message}`);
+    } finally { setSidebarBusy(false); startPolling(); syncReplyBatch(); }
     if (readSucceeded && !sessions.length) await createSession();
 }
 initialize();
