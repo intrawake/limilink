@@ -59,6 +59,7 @@ from delivery import (
     public,
 )
 from compact_rpc import CompactRPCError, compact_rpc
+from wake import is_control as is_wake_control
 from live_chat import LiveChat, PiResponseError
 from session_lease import SessionLeaseBusy, pi_lease_command, session_lease
 from session_snapshot import cached_reply_evidence, history_snapshot
@@ -169,11 +170,19 @@ async def admit_chat_operation(
 ):
     owner = owner or get_delivery_owner()
     stripped = message.strip()
+    if is_wake_control(message):
+        return await owner.admit_control(session_id, request_id, message, create=create)
     if stripped == "!trace" or stripped.startswith("!trace "):
-        return await owner.admit_trace(
+        return await owner.admit_control(
             session_id, request_id, message, trace_reply, create=create
         )
     return admit_operation(session_id, request_id, message, create=create, owner=owner)
+
+
+def disarm_session(root: Path, session_id: str):
+    owner = delivery_owners.get(str(root.resolve()))
+    if owner and (lane := owner.lanes.get(session_id)):
+        lane.disarm()
 
 
 def session_is_busy(root: Path, session_id: str) -> bool:
@@ -557,6 +566,7 @@ async def trash_session(session_id: str):
         with lifecycle_gate:
             root = session_layout_root()
             queue_session_trash(root, session_id)
+            disarm_session(root, session_id)
             return {"sessions": list_session_details(root), "server_time": time.time()}
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Session no longer exists") from exc
@@ -690,6 +700,7 @@ async def delete_session(session_id: str):
                         detail="Session is busy or in trash; queued deletion preserves its Undo window.",
                     )
                 delete_session_now(root, safe_id)
+                disarm_session(root, safe_id)
             return {"status": "deleted", "session_id": safe_id}
         except HTTPException:
             raise
@@ -1240,6 +1251,7 @@ async def _process_chat(
                                 skipped_active.append(entry)
                                 continue
                             delete_session_now(Path(sessions_dir), entry)
+                            disarm_session(Path(sessions_dir), entry)
                         deleted.append(entry)
                     except SessionLeaseBusy:
                         skipped_active.append(entry)
@@ -1447,7 +1459,10 @@ async def _process_chat(
 
         # Build pi-agent args
         if preset.get("readonly_mode_on", False):
-            agent_args = ["--no-tools", "--tools", "read,grep,find,ls,early_reply"]
+            tools = "read,grep,find,ls,early_reply"
+            if attempt.alarm:
+                tools += ",wake"
+            agent_args = ["--no-tools", "--tools", tools]
         else:
             agent_args = ["--approve"]
         provider_name = preset.get("provider")
@@ -1499,8 +1514,11 @@ async def _process_chat(
 
         # Read-only observer: no change to prompting, stdout or process lifetime.
         _add_activity_observer(agent_args, env, session_path)
-        extension = Path(__file__).resolve().parents[1] / "tool/early-reply.mjs"
-        cmd = [exepath, *agent_args, "--extension", str(extension), "--mode", "rpc"]
+        extensions = Path(__file__).resolve().parents[1] / "tool"
+        agent_args += ["--extension", str(extensions / "early-reply.mjs")]
+        if attempt.alarm:
+            agent_args += ["--extension", str(extensions / "wake.mjs")]
+        cmd = [exepath, *agent_args, "--mode", "rpc"]
 
         if tracer:
             span = trace.get_current_span()
@@ -1526,6 +1544,9 @@ async def _process_chat(
         try:
             process = await asyncio.shield(spawn)
             attempt.register(process)
+            if attempt.start_wake and not attempt.start_wake():
+                attempt.stop_requested = True
+                return "Wake skipped before prompting Pi."
             assert attempt.record is not None and attempt.claim_steer is not None
             assert attempt.finish_live is not None
             attempt.live = True
@@ -1541,6 +1562,7 @@ async def _process_chat(
                 lambda item, steers, reply, error, pending: finish_live_round(
                     attempt.finish_live, item, steers, reply, error, pending
                 ),
+                wake_control=attempt.alarm.control if attempt.alarm else None,
             )
             attempt.live_offer = driver.offer
             try:
@@ -2114,8 +2136,8 @@ async def _run_notifyme_task(session_id: str, message: str):
     # The idle check and process_chat admission have no intervening await.
     # process_chat is an adapter to the same owner, never another executor.
     owner = get_delivery_owner()
-    if owner.busy(safe_id):
-        return  # Active chat in progress, raw notification already delivered.
+    if owner.busy(safe_id) or is_wake_control(message):
+        return  # A background notification cannot arm or change an alarm.
     try:
         reply_text = await process_chat(session_id, message)
         enqueue_unread_message(session_path, reply_text)

@@ -21,12 +21,15 @@ class LiveChat:
         entered: Callable,
         early: Callable,
         settled: Callable,
+        *,
+        wake_control: Callable | None = None,
     ):
         self.process = process
         self.claim = claim
         self.entered = entered
         self.early = early
         self.settled = settled
+        self.wake_control = wake_control
         self.pending: dict | None = None
         self.primary: dict | None = None
         self.steers: list[dict] = []
@@ -118,10 +121,11 @@ class LiveChat:
                             self.early(commentary)
             elif kind == "entry_appended":
                 entry = event.get("entry", {})
-                if (
-                    entry.get("type") == "custom"
-                    and entry.get("customType") == "limilink.early_reply"
-                ):
+                if entry.get("type") != "custom":
+                    return
+                if entry.get("customType") == "limilink.wake" and self.wake_control:
+                    self.wake_control(entry.get("data"))
+                elif entry.get("customType") == "limilink.early_reply":
                     text = entry.get("data", {}).get("text")
                     if isinstance(text, str) and text.strip() and len(text) <= 4000:
                         self.early(text.strip())

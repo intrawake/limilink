@@ -42,11 +42,13 @@ export default function(pi) {
             const user = context.messages.findLast(m => m.role === 'user');
             const input = typeof user.content === 'string' ? user.content : user.content.map(c => c.text).join('');
             const first = input === 'Start work';
+            const done = input === 'Mark done' && context.messages.at(-1).role === 'user';
             const content = first ? [text('Commentary opener', 'commentary'), {
                 type:'toolCall', id:'early_1', name:'early_reply',
                 arguments:{text:'I found four candidates.'},
-            }] : [text('I received: ' + input, 'final_answer')];
-            const stopReason = first ? 'toolUse' : 'stop';
+            }] : done ? [{type:'toolCall', id:'finish_1', name:'wake', arguments:{action:'done'}}]
+                : [text('I received: ' + input, 'final_answer')];
+            const stopReason = first || done ? 'toolUse' : 'stop';
             const message = {role:'assistant', api:model.api, provider:model.provider,
                 model:model.id, timestamp:Date.now(), content, stopReason,
                 usage:{input:1, output:1, cacheRead:0, cacheWrite:0, totalTokens:2,
@@ -84,9 +86,11 @@ async def probe(root, cli):
                 "--no-extensions",
                 "--no-skills",
                 "--tools",
-                "early_reply",
+                "early_reply,wake",
                 "--extension",
                 str(extension),
+                "--extension",
+                str(Path(__file__).resolve().parents[1] / "tool/wake.mjs"),
                 "--model",
                 "fixture/chat",
                 "--session-dir",
@@ -192,6 +196,14 @@ async def probe(root, cli):
                 await accepted("boundary", "started")
                 assert (await until("agent_settled"))["aborted"] is False
                 assert stopped_text()["text"] == "I received: Now summarize"
+
+                await send("done", message="Mark done")
+                await accepted("done", "started")
+                entry = (await until("entry_appended"))["entry"]
+                assert entry["customType"] == "limilink.wake"
+                assert entry["data"] == {"action": "done"}
+                assert (await until("agent_settled"))["aborted"] is False
+                assert stopped_text()["text"] == "I received: Mark done"
                 os.close(write_fd)
                 write_fd = None
                 await child.communicate()
@@ -222,5 +234,5 @@ if __name__ == "__main__":
             )
         )
     print(
-        f"Pi {manifest['version']}: early reply, steering and settlement handoff passed; no network"
+        f"Pi {manifest['version']}: early reply, steering, settlement handoff and wake control passed; no network"
     )

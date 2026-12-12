@@ -10,6 +10,7 @@ import asyncio
 import contextvars
 import fcntl
 import json
+import logging
 import os
 import re
 import signal
@@ -22,6 +23,7 @@ from typing import Callable
 
 from fastapi import HTTPException
 
+import wake as wake_alarm
 from send_receipt import SendConflict, SendIndeterminate, read_send, receipt_path
 from recovery import Recovery, acknowledged, read_ledger
 from runtime_paths import assert_state_ready
@@ -184,6 +186,8 @@ class Attempt:
         self.claim_steer: Callable | None = None
         self.finish_live: Callable | None = None
         self.record: dict | None = None
+        self.alarm: wake_alarm.Alarm | None = None
+        self.start_wake: Callable[[], bool] | None = None
 
     def register(self, process, *, compact=False):
         self.process = process
@@ -216,9 +220,25 @@ class Lane:
         self.queue: deque[tuple[dict, ExitStack, int]] = deque()
         self.task: asyncio.Task | None = None
         self.active: Attempt | None = None
-        self.paused = False
+        self.alarm: wake_alarm.Alarm | None = None
+        self._paused = False
         self.futures: dict[str, asyncio.Future] = {}
         self.unpersisted: dict[str, dict] = {}
+
+    def disarm(self):
+        if self.alarm:
+            self.alarm.unschedule()
+            self.alarm = None
+
+    @property
+    def paused(self):
+        return self._paused
+
+    @paused.setter
+    def paused(self, value):
+        if value:
+            self.disarm()
+        self._paused = value
 
 
 class DeliveryOwner:
@@ -457,14 +477,14 @@ class DeliveryOwner:
         lane.sequence += 1
         return record
 
-    async def admit_trace(self, sid, rid, message, read_reply, *, create=False):
+    async def admit_control(self, sid, rid, message, read_reply=None, *, create=False):
         self.validate_session(sid, create=create)
         lane = self.lane(sid)
 
         def replay_or_check_available():
             existing = self.replay(sid, rid, message)
             if existing is None and (self.closed or lane.paused):
-                raise HTTPException(409, "Session unavailable; trace not accepted")
+                raise HTTPException(409, "Session unavailable; control not accepted")
             return existing
 
         with self.admission(self.root, sid):
@@ -474,12 +494,12 @@ class DeliveryOwner:
             existing = replay_or_check_available()
             if existing is not None:
                 return existing, False
-            reply = await read_reply(path, message)
-            existing = replay_or_check_available()
-            if existing is not None:
-                return existing, False
-            # The trace read never needs the writer fence. Only history publication
-            # does: borrow the active attempt's fence without yielding, or take it.
+            if read_reply is not None:
+                reply = await read_reply(path, message)
+                existing = replay_or_check_available()
+                if existing is not None:
+                    return existing, False
+            # Borrow the active attempt's fence without yielding, or take it.
             active = lane.active
             fence = (
                 active.fence_fd
@@ -487,10 +507,13 @@ class DeliveryOwner:
                 else lock_file(self.root / f".execution-{sid}")
             )
             if fence is None:
+                lane.disarm()
                 raise HTTPException(
-                    409, "Session has an unowned writer; trace not accepted"
+                    409, "Session has an unowned writer; control not accepted"
                 )
             try:
+                if read_reply is None:
+                    reply = wake_alarm.command(lane, message, self.loop.time())
                 record = self.accept(
                     lane,
                     sid,
@@ -503,12 +526,17 @@ class DeliveryOwner:
                     self.project(record)
                 except Exception as exc:
                     self.uncertain(
-                        lane, record, f"Trace outcome publication failed: {exc}"
+                        lane, record, f"Control outcome publication failed: {exc}"
                     )
-                return record, True
+            except Exception:
+                lane.disarm()
+                raise
             finally:
                 if active is None:
                     os.close(fence)
+        if read_reply is None and (lane.task is None or lane.task.done()):
+            self.schedule_alarm(sid, lane)
+        return record, True
 
     def admit(self, sid, rid, message, limit=16, *, create=False):
         if self.closed:
@@ -524,6 +552,8 @@ class DeliveryOwner:
             if existing is not None:
                 return existing, False
             stop = message.strip() == "!stop"
+            if stop:
+                lane.disarm()
             if lane.paused and not stop:
                 raise HTTPException(
                     409,
@@ -594,6 +624,8 @@ class DeliveryOwner:
                         if fence is not None:
                             os.close(fence)
                 return record, True
+            if lane.alarm:
+                lane.alarm.unschedule()
             lane.queue.append((record, stack.pop_all(), lease_fd))
             if lane.task is None or lane.task.done():
                 lane.task = self.loop.create_task(self.work(sid, lane))
@@ -604,6 +636,8 @@ class DeliveryOwner:
             stack.close()
 
     def finish(self, lane, record, state, outcome, *, fence_fd: int | None):
+        if state == "failed":
+            lane.disarm()
         self.transition(record, state, outcome)
         if fence_fd is not None:
             self.project(record)
@@ -701,15 +735,72 @@ class DeliveryOwner:
             else:
                 self.uncertain(lane, item, "Steering delivery could not be confirmed.")
 
-    async def work(self, sid, lane):
+    def schedule_alarm(self, sid, lane):
+        alarm = lane.alarm
+        if not alarm or alarm.timer or lane.queue or self.closed:
+            return
+        now = self.loop.time()
+        opened, deadline = alarm.bounds(now)
+        if now >= deadline or not alarm.remaining:
+            lane.disarm()
+            return
+        idle_after = now + wake_alarm.IDLE_SECONDS
+
+        def fire():
+            alarm.timer = None
+            if lane.alarm is not alarm or self.closed or lane.queue:
+                return
+            now = self.loop.time()
+            opened, deadline = alarm.bounds(now)
+            due = max(idle_after, opened)
+            if now >= deadline:
+                lane.disarm()
+            elif now < due:
+                alarm.timer = self.loop.call_at(min(due, deadline), fire)
+            elif not lane.task or lane.task.done():
+                lane.task = self.loop.create_task(self.work(sid, lane, alarm))
+
+        alarm.timer = self.loop.call_at(min(max(idle_after, opened), deadline), fire)
+
+    def accept_wake(self, sid, lane, alarm):
+        # The timer reserved the worker, not a queue slot. Any intervening Send
+        # gets the lane instead. Never wait for or steer an existing writer.
+        if (
+            self.closed
+            or lane.queue
+            or lane.alarm is not alarm
+            or alarm.timer
+            or not alarm.eligible(self.loop.time())
+        ):
+            return None
+        fence = None
+        try:
+            fence = lock_file(self.root / f".execution-{sid}")
+            if fence is None:
+                lane.disarm()
+                return None
+            _, created = self.admit(sid, uuid.uuid4().hex, alarm.reminder())
+            if not created:
+                raise SendConflict("Wake ID already in use")
+            return fence
+        except Exception:
+            if fence is not None:
+                os.close(fence)
+            lane.disarm()
+            logging.exception("Wake admission failed; disarmed")
+            return None
+
+    async def work(self, sid, lane, wake=None):
         if lane.paused:
             # A synchronous control/admission fault can pause us before our
             # very first scheduling turn. There is no active attempt to settle.
             self.interrupt_unstarted(lane)
             return
+        fence = self.accept_wake(sid, lane, wake) if wake else None
+        if fence is None:
+            wake = None
         while lane.queue and not lane.paused:
             record, stack, lease_fd = lane.queue[0]
-            fence = None
             token = None
             attempt = None
             try:
@@ -724,6 +815,21 @@ class DeliveryOwner:
                 attempt = Attempt(record["execution_id"], fence, self.root)
                 lane.active = attempt  # Registered before the first asynchronous spawn.
                 attempt.record = record
+                attempt.alarm = lane.alarm
+                if wake:
+
+                    def start_wake(alarm=wake):
+                        if (
+                            self.closed
+                            or lane.alarm is not alarm
+                            or len(lane.queue) != 1
+                            or not alarm.eligible(self.loop.time())
+                        ):
+                            return False
+                        alarm.remaining -= 1
+                        return True
+
+                    attempt.start_wake = start_wake
                 attempt.claim_steer = lambda: self.claim_steer(lane, attempt)
                 attempt.finish_live = lambda item, state, outcome: self.finish_live(
                     lane, attempt, item, state, outcome
@@ -822,8 +928,10 @@ class DeliveryOwner:
                         lane, record, f"Ownership cleanup could not be confirmed: {exc}"
                     )
                 lane.queue.popleft()
+                wake = fence = None
                 if lane.paused:
                     self.interrupt_unstarted(lane)
+        self.schedule_alarm(sid, lane)
 
     async def wait(self, record):
         lane = self.lane(record["session_id"])
@@ -836,6 +944,8 @@ class DeliveryOwner:
         if self.closed:
             return
         self.closed = True
+        for lane in self.lanes.values():
+            lane.disarm()
         tasks = [
             lane.task
             for lane in self.lanes.values()
