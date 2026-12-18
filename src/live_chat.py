@@ -23,6 +23,7 @@ class LiveChat:
         settled: Callable,
         *,
         wake_control: Callable | None = None,
+        bell_control: Callable | None = None,
     ):
         self.process = process
         self.claim = claim
@@ -30,6 +31,7 @@ class LiveChat:
         self.early = early
         self.settled = settled
         self.wake_control = wake_control
+        self.bell_control = bell_control
         self.pending: dict | None = None
         self.primary: dict | None = None
         self.steers: list[dict] = []
@@ -125,6 +127,11 @@ class LiveChat:
                     return
                 if entry.get("customType") == "limilink.wake" and self.wake_control:
                     self.wake_control(entry.get("data"))
+                elif (
+                    entry.get("customType") == "limilink.rendezqueue"
+                    and self.bell_control
+                ):
+                    self.bell_control(entry.get("data"))
                 elif entry.get("customType") == "limilink.early_reply":
                     text = entry.get("data", {}).get("text")
                     if isinstance(text, str) and text.strip() and len(text) <= 4000:

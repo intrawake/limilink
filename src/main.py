@@ -15,6 +15,7 @@ import tempfile
 import uuid
 from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,7 @@ from delivery import (
 )
 from compact_rpc import CompactRPCError, compact_rpc
 from wake import is_control as is_wake_control
+import rendezqueue_wake
 from live_chat import LiveChat, PiResponseError
 from session_lease import SessionLeaseBusy, pi_lease_command, session_lease
 from session_snapshot import cached_reply_evidence, history_snapshot
@@ -1512,6 +1514,11 @@ async def _process_chat(
                     "Session environment overrides could not be read safely."
                 ) from exc
 
+        bell_control = None
+        urls = rendezqueue_wake.allowed_urls(cfg)
+        if urls and not preset.get("readonly_mode_on", False) and attempt.listen:
+            bell_control = partial(attempt.listen, urls)
+
         # Read-only observer: no change to prompting, stdout or process lifetime.
         _add_activity_observer(agent_args, env, session_path)
         extensions = Path(__file__).resolve().parents[1] / "tool"
@@ -1563,6 +1570,7 @@ async def _process_chat(
                     attempt.finish_live, item, steers, reply, error, pending
                 ),
                 wake_control=attempt.alarm.control if attempt.alarm else None,
+                bell_control=bell_control,
             )
             attempt.live_offer = driver.offer
             try:

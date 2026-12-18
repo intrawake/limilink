@@ -114,7 +114,7 @@ def command(lane, message, now):
     args = parts[1].strip() if len(parts) == 2 else ""
     wall = wall_now()
     if args == "off":
-        lane.disarm()
+        lane.disarm_alarm()
     elif snooze := re.fullmatch(r"snooze\s+([0-9]{1,4})", args):
         seconds = int(snooze[1])
         if not 1 <= seconds <= MAX_SNOOZE_SECONDS:
@@ -138,8 +138,8 @@ def command(lane, message, now):
             return "The deadline has passed. Give a future time or include a date."
         if starts is not None and starts >= deadline:
             return "The start must be before the deadline."
-        lane.disarm()
+        lane.disarm_alarm()
         lane.alarm = Alarm(task, starts, deadline)
     if lane.alarm and (lane.alarm.deadline <= wall or not lane.alarm.remaining):
-        lane.disarm()
+        lane.disarm_alarm()
     return lane.alarm.status(now) if lane.alarm else "Wake alarm: off."

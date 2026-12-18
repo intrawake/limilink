@@ -18,12 +18,14 @@ import stat
 import uuid
 from collections import deque
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
 from fastapi import HTTPException
 
 import wake as wake_alarm
+from rendezqueue_wake import Bell, Bells
 from send_receipt import SendConflict, SendIndeterminate, read_send, receipt_path
 from recovery import Recovery, acknowledged, read_ledger
 from runtime_paths import assert_state_ready
@@ -187,6 +189,7 @@ class Attempt:
         self.finish_live: Callable | None = None
         self.record: dict | None = None
         self.alarm: wake_alarm.Alarm | None = None
+        self.listen: Callable | None = None
         self.start_wake: Callable[[], bool] | None = None
 
     def register(self, process, *, compact=False):
@@ -221,11 +224,21 @@ class Lane:
         self.task: asyncio.Task | None = None
         self.active: Attempt | None = None
         self.alarm: wake_alarm.Alarm | None = None
+        self.bells = Bells()
         self._paused = False
         self.futures: dict[str, asyncio.Future] = {}
         self.unpersisted: dict[str, dict] = {}
 
     def disarm(self):
+        self.disarm_alarm()
+        self.bells.clear()
+
+    def owns_wake(self, alarm):
+        return (
+            self.bells.owns(alarm) if isinstance(alarm, Bell) else self.alarm is alarm
+        )
+
+    def disarm_alarm(self):
         if self.alarm:
             self.alarm.unschedule()
             self.alarm = None
@@ -735,14 +748,37 @@ class DeliveryOwner:
             else:
                 self.uncertain(lane, item, "Steering delivery could not be confirmed.")
 
+    def listen(self, sid, lane, attempt, urls, data):
+        if (
+            self.closed
+            or lane.paused
+            or lane.active is not attempt
+            or attempt.stop_requested
+        ):
+            return
+
+        def ready():
+            if not lane.task or lane.task.done():
+                self.schedule_alarm(sid, lane)
+
+        try:
+            lane.bells.control(self.root / sid, urls, data, ready)
+        except (OSError, ValueError, TypeError, RuntimeError, RecursionError):
+            logging.warning("Could not arm Rendezqueue wake")
+
     def schedule_alarm(self, sid, lane):
+        if lane.queue or self.closed:
+            return
+        if bell := lane.bells.next_pending():
+            lane.task = self.loop.create_task(self.work(sid, lane, bell))
+            return
         alarm = lane.alarm
-        if not alarm or alarm.timer or lane.queue or self.closed:
+        if not alarm or alarm.timer:
             return
         now = self.loop.time()
         opened, deadline = alarm.bounds(now)
         if now >= deadline or not alarm.remaining:
-            lane.disarm()
+            lane.disarm_alarm()
             return
         idle_after = now + wake_alarm.IDLE_SECONDS
 
@@ -754,7 +790,7 @@ class DeliveryOwner:
             opened, deadline = alarm.bounds(now)
             due = max(idle_after, opened)
             if now >= deadline:
-                lane.disarm()
+                lane.disarm_alarm()
             elif now < due:
                 alarm.timer = self.loop.call_at(min(due, deadline), fire)
             elif not lane.task or lane.task.done():
@@ -768,8 +804,8 @@ class DeliveryOwner:
         if (
             self.closed
             or lane.queue
-            or lane.alarm is not alarm
-            or alarm.timer
+            or not lane.owns_wake(alarm)
+            or (lane.alarm is alarm and alarm.timer)
             or not alarm.eligible(self.loop.time())
         ):
             return None
@@ -816,17 +852,21 @@ class DeliveryOwner:
                 lane.active = attempt  # Registered before the first asynchronous spawn.
                 attempt.record = record
                 attempt.alarm = lane.alarm
+                attempt.listen = partial(self.listen, sid, lane, attempt)
                 if wake:
 
                     def start_wake(alarm=wake):
                         if (
                             self.closed
-                            or lane.alarm is not alarm
+                            or not lane.owns_wake(alarm)
                             or len(lane.queue) != 1
                             or not alarm.eligible(self.loop.time())
                         ):
                             return False
-                        alarm.remaining -= 1
+                        if isinstance(alarm, Bell):
+                            lane.bells.cancel(alarm)
+                        else:
+                            alarm.remaining -= 1
                         return True
 
                     attempt.start_wake = start_wake

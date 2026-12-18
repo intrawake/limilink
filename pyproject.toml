@@ -14,6 +14,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+rendezqueue = [
+    "rendezqueue @ git+https://github.com/rendezqueue/rendezqueue-py.git@ea4a2fd1f215f12644903217a22fd82c7057cc8a",
+]
 discord = ["discord-py>=2.3.2"]
 otel = [
     "opentelemetry-api>=1.41.1",
