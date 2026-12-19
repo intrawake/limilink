@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+    <meta name="referrer" content="no-referrer">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data: blob:">
+    <title>Limilink demo</title>
+    <style>
+        * { box-sizing: border-box; }
+        html, body { height: 100%; margin: 0; overflow: hidden; }
+        body { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); background: #1b1e24; color: #ebe9e6; font: 15px/1.5 system-ui, sans-serif; }
+        header { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #17191e; }
+        strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        button { cursor: pointer; border: 1px solid #454a56; border-radius: 8px; color: inherit; background: transparent; padding: 7px 12px; font: inherit; }
+        #prompt { margin: auto; padding: 16px; text-align: center; }
+        #prompt button { padding: 10px 18px; margin: 4px; font-weight: 650; }
+        #run { background: #ff8580; color: #251b20; }
+        iframe { width: 100%; height: 100%; min-height: 0; border: 0; background: white; }
+    </style>
+</head>
+<body>
+    <header>
+        <strong id="name">Limilink demo</strong>
+        <button id="fullscreen" hidden>Full screen</button>
+        <button id="exit">Close</button>
+    </header>
+    <main id="prompt">
+        <p id="status" role="status">Checking demo…</p>
+        <button id="run" hidden>Run demo</button>
+    </main>
+    <script>
+        'use strict';
+        const dialog = window.frameElement?.closest('dialog#media-demo');
+        const statusLine = document.getElementById('status');
+        const run = document.getElementById('run');
+        const fullscreen = document.getElementById('fullscreen');
+        document.getElementById('exit').onclick = () => {
+            document.querySelector('iframe')?.remove();
+            if (dialog) return dialog.close();
+            window.close();
+            // A tab opened directly by the user may not be script-closable.
+            if (!window.closed) location.replace('/');
+        };
+        async function readPin(path) {
+            const response = await fetch(path, {mode: 'same-origin', redirect: 'error', cache: 'no-store'});
+            if (!response.ok) throw Error();
+            return response;
+        }
+        async function prepare() {
+            const [, session, id] = /^#([\p{L}\p{N}_-]+)\/([a-f0-9]{32})$/u.exec(decodeURIComponent(location.hash));
+            const path = `/sessions/${encodeURIComponent(session)}/media/${id}`;
+            const {media} = await (await readPin(path)).json();
+            if (media.session_id !== session || media.id !== id || media.mime !== 'application/octet-stream'
+                || !/\.html?$/i.test(media.name) || media.url !== path + '/content') throw Error();
+            document.getElementById('name').textContent = media.name;
+            async function start() {
+                run.hidden = true;
+                statusLine.textContent = 'Loading demo…';
+                try {
+                    // srcdoc inherits the viewer policy. Remove its one network permission too.
+                    const source = `<!doctype html><meta http-equiv="Content-Security-Policy" content="connect-src 'none'">`
+                        + await (await readPin(path + '/content')).text();
+                    const frame = document.createElement('iframe');
+                    frame.title = media.name;
+                    frame.setAttribute('sandbox', 'allow-scripts');
+                    frame.allow = "accelerometer 'none'; gyroscope 'none'";
+                    frame.referrerPolicy = 'no-referrer';
+                    frame.setAttribute('credentialless', '');
+                    frame.srcdoc = source;
+                    document.getElementById('prompt').replaceWith(frame);
+                    frame.focus();
+                    if (document.fullscreenEnabled) {
+                        fullscreen.hidden = false;
+                        fullscreen.onclick = () => frame.requestFullscreen().catch(() => { fullscreen.hidden = true; });
+                    }
+                } catch {
+                    statusLine.textContent = 'Couldn’t load this demo.';
+                    run.hidden = false;
+                }
+            }
+            run.onclick = start;
+            if (dialog) return start();
+            statusLine.textContent = 'Only run HTML demos you trust.';
+            run.hidden = false;
+        }
+        prepare().catch(() => {
+            if (dialog) dialog.close('unavailable');
+            else statusLine.textContent = 'HTML pin unavailable.';
+        });
+    </script>
+</body>
+</html>

@@ -5,14 +5,14 @@ Examples below run from the repository root.
 
 ## `share_media.py`
 
-Copy a completed local image/audio file into the current session's **Pins** sidebar, without Drive, chat execution or Discord outbox consumption:
+Copy a completed local image, audio, video or HTML file into the current session's **Pins** sidebar, without Drive, chat execution or Discord outbox consumption:
 
 ```sh
 ./tool/share_media.py /path/to/picture.png
 ./tool/share_media.py /path/to/voice.mp3 --session session_example
 ```
 
-The shelf provides previews, audio controls and original downloads. It follows the session's Trash/Undo/deletion lifetime. The helper prints the publication identity before transport, streams once and never retries automatically; observe the exact ID after response loss. Use `--publication-id` for deliberate reuse and `--server http://127.0.0.1:PORT` for a disposable local preview. Sharing inherits Limilink's existing network perimeter, not separate link authentication. See [session media](../doc/session-media.md) for formats, quotas, endpoints and safety limits.
+For chat, use `./tool/share_media.py --chat FILE`. After `Pinned.`, use the short target printed on stderr, e.g. `[Play](#p098765432109876543)`. It encodes the exact ID in the sending session. For full metadata or a link to copy into another conversation, omit `--chat` and use `url` (or `demo_url` for HTML). HTML opens only in the script-enabled demo viewer; share trusted files only. Keep the file self-contained and within the normal 64 MiB pin limit. The `download_url` saves the original. It follows the session's Trash/Undo/deletion lifetime. The helper prints the publication identity before transport, streams once and never retries automatically; observe the exact ID after response loss. Use `--publication-id` for deliberate reuse and `--server http://127.0.0.1:PORT` for a disposable local preview. Sharing inherits Limilink's existing network perimeter, not separate link authentication. See [session media](../doc/session-media.md) for formats, quotas, endpoints and safety limits.
 
 ## `limilink_continue_after.py`
 

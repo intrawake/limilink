@@ -57,6 +57,26 @@ def test_streaming_upload_identity_printed_before_transport(
     assert len(observed) == 1 and observed[0].data.source.closed
 
 
+def test_chat_link_is_exact_and_printed_before_upload(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "photo.png"
+    path.write_bytes(PNG)
+    digits = "098765432109876543"
+    monkeypatch.setattr(share_media.secrets, "randbelow", lambda n: int(digits))
+
+    def transport(request, timeout):
+        assert capsys.readouterr().err == f"#p{digits}\n"
+        rid = digits.zfill(32)
+        url = f"/sessions/x/media/{rid}"
+        assert request.selector.startswith(url + "?")
+        media = dict(id=rid, session_id="x", size=len(PNG), url=url + "/content")
+        return io.BytesIO(json.dumps({"media": media}).encode())
+
+    monkeypatch.setattr(share_media.urllib.request, "urlopen", transport)
+    args = [str(path), "--chat", "--session", "x", "--server", "http://localhost:11018"]
+    assert share_media.main(args) == 0
+    assert capsys.readouterr().out == "Pinned.\n"
+
+
 def test_lost_response_never_retries_and_reports_exact_observation_path(
     tmp_path, monkeypatch, capsys
 ):

@@ -1492,6 +1492,19 @@ function restoreReload() {
         notice('Couldn’t restore drafts after refreshing.');
     }
 }
+// Pins and Activity replace one another. A preview or demo sits above this step.
+document.addEventListener('limilink:panel', event => {
+    if (event.detail) {
+        if (!history.state?.panel) history.pushState({panel: true}, '');
+    } else if (history.state?.panel) {
+        history.back();
+    }
+});
+window.addEventListener('popstate', event => {
+    if (event.state?.panel || event.state?.pinDepth) return;
+    document.dispatchEvent(new CustomEvent('limilink:panel'));
+});
+
 byId('sidebar-toggle').addEventListener('click', () => setDrawer(true));
 byId('sidebar-close').addEventListener('click', () => setDrawer(false));
 byId('sidebar-backdrop').addEventListener('click', () => setDrawer(false));
@@ -1596,6 +1609,7 @@ async function initialize() {
         ]);
         replies = globalThis.LimilinkReplies.create();
         historyView = globalThis.LimilinkHistory.create(chat, {
+            session: () => currentSession,
             empty: () => emptyConversation('New conversation', 'Start a conversation when you’re ready.'),
             onPrepend: () => { isScrolledToBottom = false; chatGeometry = measureChatGeometry(); scheduleReplyRead(); },
         });

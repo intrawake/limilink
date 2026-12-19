@@ -154,10 +154,10 @@
         if (modal) panel.setAttribute('aria-modal', 'true');
         else panel.removeAttribute('aria-modal');
     }
-    function setOpen(value, restoreFocus = true) {
-        if (value) document.dispatchEvent(new CustomEvent('limilink:panel', {detail: 'activity'}));
+    function setOpen(value, panelEvent) {
         open = value;
         panel.hidden = !value;
+        if (!panelEvent) document.dispatchEvent(new CustomEvent('limilink:panel', {detail: value ? 'activity' : null}));
         toggle.setAttribute('aria-expanded', String(value));
         if (timer !== null) clearInterval(timer);
         timer = null;
@@ -170,7 +170,7 @@
             timer = setInterval(poll, 2000);
         } else {
             updateOverlay();
-            if (restoreFocus) toggle.focus({ preventScroll: true });
+            if (!panelEvent?.detail) toggle.focus({ preventScroll: true });
         }
     }
     function changedSession() {
@@ -460,7 +460,7 @@
     close.addEventListener('click', () => setOpen(false));
     backdrop.addEventListener('click', () => setOpen(false));
     document.addEventListener('limilink:panel', event => {
-        if (event.detail !== 'activity' && open) setOpen(false, false);
+        if (event.detail !== 'activity' && open) setOpen(false, event);
     });
     document.addEventListener('limilink:session', changedSession);
     document.addEventListener('limilink:human-send', humanSend);

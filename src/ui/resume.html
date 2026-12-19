@@ -73,7 +73,10 @@
                 <button id="media-close" class="icon-button" aria-label="Close pins">×</button>
             </div>
             <div id="media-body">
-                <button id="media-upload" class="quiet-button" type="button">Upload</button>
+                <div class="media-toolbar">
+                    <button id="media-upload" class="quiet-button" type="button">Upload</button>
+                    <button id="media-clear" class="quiet-button" type="button" hidden>Delete unstarred</button>
+                </div>
                 <input id="media-file" type="file" hidden>
                 <p id="media-action-status" role="status"></p>
                 <p id="media-status" role="status"></p>

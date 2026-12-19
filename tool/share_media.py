@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copy a local image/audio file into the current Limilink session's pinned shelf."""
+"""Copy local media or an HTML document into the current Limilink session's pins."""
 
 import argparse
 from contextlib import ExitStack
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import sys
 from urllib.parse import quote, urlencode, urlsplit
@@ -45,7 +46,13 @@ def main(argv=None):
     parser.add_argument(
         "--session", help="Canonical session ID (default: current session)"
     )
-    parser.add_argument(
+    identity = parser.add_mutually_exclusive_group()
+    identity.add_argument(
+        "--chat",
+        action="store_true",
+        help="Print only a short session-local link and confirmation",
+    )
+    identity.add_argument(
         "--publication-id",
         help="Explicit 32-hex identity for deliberate reuse; never retried automatically",
     )
@@ -59,7 +66,11 @@ def main(argv=None):
             raise ValueError(
                 "Choose a canonical --session or run inside a Limilink session"
             )
-        rid = args.publication_id or uuid.uuid4().hex
+        # A chat link encodes the whole publication ID, never a mutable shelf index or prefix.
+        if args.chat:
+            rid = f"{secrets.randbelow(10**18):032d}"
+        else:
+            rid = args.publication_id or uuid.uuid4().hex
         if not re.fullmatch(r"[0-9a-f]{32}", rid):
             raise ValueError(
                 "--publication-id must be 32 lowercase hexadecimal characters"
@@ -90,16 +101,24 @@ def main(argv=None):
                     "Choose a nonempty regular media file of at most 64 MiB"
                 )
             source = resources.enter_context(os.fdopen(fd, "rb", closefd=False))
-            url = (
-                server.rstrip("/")
-                + path
-                + "?"
-                + urlencode({"filename": args.file.name})
-            )
+            params = {"filename": args.file.name}
+            if args.file.suffix.lower() in {
+                ".mp4",
+                ".m4v",
+                ".webm",
+                ".mov",
+                ".ogv",
+                ".html",
+                ".htm",
+            }:
+                params["allow_file"] = "true"
+            url = server.rstrip("/") + path + "?" + urlencode(params)
             # Print/flush identity BEFORE transport. Response loss must be observed,
             # never resolved by silently selecting a new publication ID or retrying.
             print(
-                f"Publication ID: {rid}\nObserve: GET {path}",
+                f"#p{rid[-18:]}"
+                if args.chat
+                else f"Publication ID: {rid}\nObserve: GET {path}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -126,7 +145,12 @@ def main(argv=None):
                     or result.get("url") != path + "/content"
                 ):
                     raise ValueError("Upload response does not match this publication")
-                print(json.dumps(result, ensure_ascii=True))
+                if (
+                    args.file.suffix.lower() in {".htm", ".html"}
+                    and result.get("mime") == "application/octet-stream"
+                ):
+                    result["demo_url"] = f"/demo.html#{quote(sid, safe='')}/{rid}"
+                print("Pinned." if args.chat else json.dumps(result, ensure_ascii=True))
                 return 0
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(

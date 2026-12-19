@@ -45,6 +45,36 @@ async def test_trash_and_restore_survive_restart_without_touching_original(
 
 
 @pytest.mark.asyncio
+async def test_bulk_trash_respects_new_stars_and_only_moves_reviewed_pins(harness):
+    root, _, client, *_ = harness
+    base = "/sessions/x/media"
+    keep, remove = [
+        (await upload(client, number=i)).json()["media"]["id"] for i in (1, 2)
+    ]
+    before = (await client.get(base)).json()
+    star = f"{base}/{keep}/star"
+    for _ in range(2):
+        assert (await client.put(star + "?starred=true")).status_code == 204
+    await main.delivery_owners.pop(str(root.resolve())).close()
+    changed = (await client.get(base, params={"revision": before["revision"]})).json()
+    assert {p["id"] for p in changed["media"] if p["starred"]} == {keep}
+    later = (await upload(client, number=3)).json()["media"]["id"]
+    reviewed = {"ids": [p["id"] for p in before["media"]]}
+    for _ in range(2):
+        assert (
+            await client.post(base + "/trash/unstarred", json=reviewed)
+        ).status_code == 204
+    shelf = (await client.get(base)).json()
+    assert {p["id"] for p in shelf["media"]} == {keep, later}
+    assert [p["id"] for p in shelf["trash"]] == [remove]
+    assert (await client.delete(f"{base}/{keep}")).status_code == 204
+    assert (await client.post(f"{base}/{keep}/restore")).status_code == 204
+    assert (await client.get(f"{base}/{keep}")).json()["media"]["starred"]
+    assert (await client.put(star + "?starred=false")).status_code == 204
+    assert (await client.get(f"{base}/{keep}")).json()["media"]["starred"] is False
+
+
+@pytest.mark.asyncio
 async def test_only_emptying_trash_frees_shelf_quota(harness, monkeypatch):
     root, cfg, client, event, release = harness
     monkeypatch.setattr(media, "MAX_ITEMS", 1)

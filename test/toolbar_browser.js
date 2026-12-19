@@ -34,6 +34,21 @@ async page => {
         check(create.x < refresh.x && Math.abs(create.y - refresh.y) < 1 && create.width < 100, 'Compact leftmost New/Refresh row changed');
         await phone.locator('#sidebar-close').click();
         check(await phone.locator('#session-sidebar').evaluate(element => element.inert), 'Close button failed');
+        await phone.evaluate(() => history.replaceState({atChat: true}, ''));
+        for (const name of ['activity', 'media']) {
+            const toggle = phone.locator('#' + name + '-toggle');
+            await toggle.tap();
+            check(await toggle.getAttribute('aria-expanded') === 'true', name + ' did not open');
+            await phone.goBack();
+            check(await toggle.getAttribute('aria-expanded') === 'false', 'Back left ' + name + ' open');
+            check(await toggle.evaluate(node => document.activeElement === node && !node.closest('#conversation').inert), 'Back lost chat focus');
+            check(await phone.inputValue('#message-input') === 'Keep this draft', 'Back lost draft');
+            await toggle.tap();
+            if (name === 'media') await phone.keyboard.press('Escape');
+            else await phone.locator('#activity-close').tap();
+            await phone.waitForFunction(() => history.state?.atChat);
+            check(await toggle.getAttribute('aria-expanded') === 'false', 'Manual close left panel open');
+        }
         const draft = 'A line of draft text\n'.repeat(12);
         const input = phone.locator('#message-input');
         await input.fill(draft);

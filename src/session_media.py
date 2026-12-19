@@ -174,9 +174,14 @@ def open_file(parent, name):
     return fd
 
 
-def public(sid, value):
+def public(sid, value, *, starred=False):
     url = f"/sessions/{quote(sid, safe='')}/media/{value['id']}/content"
-    return {**value, "url": url, "download_url": url + "?download=1"}
+    return {
+        **value,
+        "starred": starred,
+        "url": url,
+        "download_url": url + "?download=1",
+    }
 
 
 def metadata_at(directory, rid, sid):
@@ -220,14 +225,14 @@ def metadata_at(directory, rid, sid):
     if exists(directory, "blob"):
         if exists(directory, "data"):
             fail(409, "Conflicting pin storage")
-        return public(sid, value)
-    fd = open_file(directory, "data")
-    try:
-        if os.fstat(fd).st_size != value["size"]:
-            fail(409, "Media bytes disagree with metadata")
-    finally:
-        os.close(fd)
-    return public(sid, value)
+    else:
+        fd = open_file(directory, "data")
+        try:
+            if os.fstat(fd).st_size != value["size"]:
+                fail(409, "Media bytes disagree with metadata")
+        finally:
+            os.close(fd)
+    return public(sid, value, starred=exists(directory, "starred"))
 
 
 def metadata(parent, rid, sid, *, trashed=False):
@@ -400,6 +405,33 @@ class MediaStore:
             if directory is None:
                 fail(404, "Media publication not found")
             return metadata(directory, rid, sid)
+
+    def set_star(self, sid, rid, starred):
+        identity(rid)
+        with self.scope(sid) as (stack, directory, _), self.gate, self.lock(sid):
+            if directory is None:
+                fail(404, "Media publication not found")
+            pin = open_dir(stack, directory, rid)
+            current = metadata_at(pin, rid, sid)["starred"]
+            if starred and not current:
+                flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                os.close(os.open("starred", flags, 0o600, dir_fd=pin))
+            elif current and not starred:
+                os.unlink("starred", dir_fd=pin)
+            os.fsync(pin)
+
+    def trash_unstarred(self, sid, ids):
+        selected = {identity(rid) for rid in ids}
+        with self.scope(sid) as (_, directory, _), self.gate, self.lock(sid):
+            if directory is None:
+                return
+            for item in self.records(directory, sid)["media"]:
+                rid = item["id"]
+                if rid in selected and not item["starred"]:
+                    os.rename(
+                        rid, ".trash-" + rid, src_dir_fd=directory, dst_dir_fd=directory
+                    )
+            os.fsync(directory)
 
     def move(self, sid, rid, *, restore=False):
         identity(rid)

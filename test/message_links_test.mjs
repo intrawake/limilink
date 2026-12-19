@@ -21,6 +21,20 @@ for (const [source, label, href] of [
     ['[日本語](https://example.invalid/道)', '日本語', 'https://example.invalid/%E9%81%93'],
 ]) test('recognizes ' + source, () => assert.deepEqual(links(source), [{ text: label, href }]));
 
+test('repairs padding only on local Pin links', () => {
+    const pin = '/sessions/example/media/' + 'a'.repeat(32) + '/content';
+    assert.deepEqual(links(`**[Listen]( \u200b${pin}\u00a0)**`), [{text:'Listen', href:'https://chat.example'+pin}]);
+    assert.equal(links(`[bad](\n${pin})`).length, 0);
+    assert.equal(links('[bad]( //other.invalid/ )').length, 0);
+    assert.equal(new URL(links('[Other](\u200b//other.invalid/)')[0].href).host, 'chat.example');
+});
+
+test('short Pin targets preserve all decimal digits and bind to the source session', () => {
+    const code = '098765432109876543';
+    const [link] = context.LimilinkHistory.linkParts(`[Listen](#p${code})`, 'https://chat.example/', 'example');
+    assert.equal(link.href, 'https://chat.example/sessions/example/media/' + code.padStart(32,'0') + '/content');
+});
+
 test('surrounding text and adjacent links are not lost', () => {
     assert.deepEqual(parts('Before [one](/one)<http://example.invalid/> after'), [
         { text: 'Before ' }, { text: 'one', href: 'https://chat.example/one' },

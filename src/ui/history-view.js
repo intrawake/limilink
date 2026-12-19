@@ -7,7 +7,7 @@
         && before.every((item, index) => same(item, after[index]));
 
     // Recognize two inline link forms, not HTML or a full Markdown grammar.
-    function linkParts(text, base) {
+    function linkParts(text, base, session) {
         if (!/[\[<]/.test(text)) return [{ text }];
         const escaped = new Set(), runs = [];
         for (let i = 0; i < text.length; i++) {
@@ -40,8 +40,15 @@
             else if (text[i] === ')' && parentheses.length) partners.set(parentheses.pop(), i);
         }
         const href = raw => {
-            if (!raw || /[\s\u0000-\u001f\u007f\\]/.test(raw)) return null;
+            // Repair padding only for local Pins; never turn a padded //host into a link.
+            if (!raw || /[\u0000-\u001f\u007f\\]/.test(raw)) return null;
+            const pin = raw.replaceAll('\u200b', ' ').trim();
+            if (/^(?:\/(?:demo\.html#|sessions\/[^/]+\/media\/|\.media\/)|#p[0-9]{18}$)/.test(pin)) raw = pin;
+            if (/\s/.test(raw)) return null;
             try {
+                if (session && /^#p[0-9]{18}$/.test(raw)) {
+                    raw = '/sessions/' + encodeURIComponent(session) + '/media/' + raw.slice(2).padStart(32, '0') + '/content';
+                }
                 const url = new URL(raw, base);
                 return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
             } catch { return null; }
@@ -108,7 +115,7 @@
         return parts;
     }
 
-    function message(item) {
+    function messageNode(item, session) {
         const node = document.createElement('div');
         node.className = `message ${item.role === 'user' ? 'user' : 'bot'}`;
         if (item.role === 'user' && validSendId(item.request_id)) node.dataset.requestId = item.request_id;
@@ -119,7 +126,7 @@
                 code.textContent = part.text;
                 pre.append(code);
                 node.append(pre);
-            } else for (const piece of part.literal ? [{text: part.text}] : linkParts(part.text, document.baseURI)) {
+            } else for (const piece of part.literal ? [{text: part.text}] : linkParts(part.text, document.baseURI, session)) {
                 if (!piece.href) node.append(document.createTextNode(piece.text));
                 else {
                     const link = document.createElement('a');
@@ -143,7 +150,8 @@
         return new Set([...counts].filter(([, count]) => count === 1).map(([id]) => id));
     }
 
-    function create(chat, { empty, onPrepend }) {
+    function create(chat, { empty, onPrepend, session }) {
+        const message = item => messageNode(item, session?.());
         let history = [], nodes = [], start = 0, initialized = false;
         const transients = new Map();
         let emptyNode = null;

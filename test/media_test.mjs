@@ -185,6 +185,28 @@ test('removal failures keep the pin; stale listings and navigation cannot restor
     assert.equal(c.calls.length,8);
 });
 
+test('bulk deletion waits for a confirmed star and never targets the playing favorite',async()=>{
+    const c=await shelf(), clear=c.node('media-clear');
+    const song=item('1','x',{starred:false}), other=item('2','x',{starred:false});
+    c.calls[0].respond(snapshot([song,other]));await c.flush();
+    const card=c.run("shelf.cards.get('1'.repeat(32))");
+    card.player.currentTime=19;
+    card.star.onclick();clear.onclick();
+    assert.equal(c.calls.length,2);
+    assert.equal(clear.disabled,true);
+    c.calls[1].respond(null,204);await c.flush();
+    assert.equal(clear.disabled,true);
+    c.calls[2].respond(snapshot([{...song,starred:true},other],'b'));await c.flush();
+    assert.equal(clear.disabled,false);
+    clear.onclick();
+    assert.equal(c.calls[3].path,'/sessions/x/media/trash/unstarred');
+    assert.deepEqual(JSON.parse(c.calls[3].options.body),{ids:[other.id]});
+    c.calls[3].respond(null,204);await c.flush();
+    c.calls[4].respond(snapshot([{...song,starred:true}],'c',[other]));await c.flush();
+    assert.equal(clear.hidden,true);
+    assert.equal(card.player.currentTime,19);assert.equal(card.player.pauses,0);
+});
+
 test('a file picked for an earlier conversation is not sent to the new one',async()=>{
     const c=await shelf();
     const picker=c.node('media-file');

@@ -5,8 +5,23 @@ async page => {
     if(!page.url().startsWith(base+'/'))throw Error('Use disposable fixture');
     const check=(value,message)=>{if(!value)throw Error(message);};
     await page.waitForFunction(()=>document.querySelector('#media-summary').textContent==='Pins (2)');
+    await page.evaluate(() => {
+        const voice = [...sessionMediaShelf.cards.values()].find(card => card.item.mime === 'audio/wav');
+        appendMessage(`[Listen](${voice.item.url})`, 'bot');
+        // The reply can arrive before the shelf poll.
+        sessionMediaShelf.render([]);
+        sessionMediaShelf.revision = null;
+    });
+    await page.getByRole('link', {name:'Listen'}).click();
+    await page.waitForFunction(() => document.querySelector('#media-preview audio')?.currentTime > 0);
+    const player = await page.locator('#media-preview audio').elementHandle();
+    await page.locator('#media-preview button').click();
+    await page.waitForFunction(() => !history.state?.pinDepth && !document.querySelector('#media-preview'));
+    check(await player.evaluate(node => node.paused && !node.hasAttribute('src')), 'Chat audio continued after closing');
     await page.locator('#media-toggle').click();
-    await page.waitForFunction(()=>document.querySelector('#media-items img')?.naturalWidth===1);
+    await page.locator('#media-items button[aria-label^="View "]').click();
+    await page.waitForFunction(()=>document.querySelector('#media-preview img')?.naturalWidth===1);
+    await page.locator('#media-preview button').click();
     check(await page.locator('#media-items audio').getAttribute('preload')==='none','Audio auto-preloads');
     await page.locator('#message-input').fill('draft stays');
     await page.evaluate(async()=>{window.mediaPlayer=document.querySelector('#media-items audio');await window.mediaPlayer.play();});

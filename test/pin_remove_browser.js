@@ -32,6 +32,17 @@ async page => {
     await upload('note.txt');
     await upload('other.txt');
     const note = (await listing()).media.find(item => item.name === 'note.txt');
+    const more = page.getByRole('button', {name:'More actions for note.txt'});
+    const download = page.getByRole('link', {name:'Download', exact:true});
+    check(!await download.isVisible(), 'Download is not tucked away');
+    await more.click();
+    await download.waitFor();
+    check(await download.getAttribute('href') === note.download_url, 'Wrong download link');
+    await page.keyboard.press('Escape');
+    await download.waitFor({state:'hidden'});
+    const star = page.getByRole('button', {name:'Star note.txt', exact:true});
+    await star.click();
+    await page.getByRole('button', {name:'Star note.txt', pressed:true}).waitFor();
     const bytes = await page.request.get(base + note.url);
     check(await bytes.text() === 'Browser upload: note.txt', 'Download changed the file');
     check((await draft.inputValue()) === 'Please read this.', 'Upload changed the draft');
@@ -50,8 +61,10 @@ async page => {
     await trash.click();
     await page.getByRole('button', {name:'Restore other.txt'}).click();
     await del('other.txt').waitFor();
-    await del('other.txt').click();
+    check(await star.getAttribute('aria-pressed') === 'true', 'Star lost on reload');
+    await page.getByRole('button', {name:'Delete unstarred (1)'}).click();
     await del('other.txt').waitFor({state:'hidden'});
+    check(await del('note.txt').isVisible(), 'Bulk deletion removed a starred pin');
     await del('note.txt').click();
     await del('note.txt').waitFor({state:'hidden'});
     if (!await empty.isVisible()) await trash.click();
@@ -64,5 +77,5 @@ async page => {
     check(await page.evaluate(() => pinConfirms.length === 2 && pinConfirms.every(s => s.includes('2 files'))), 'Empty Trash did not confirm the group once per click');
     check((await listing()).trash.length === 0, 'Trash not emptied');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile overflow');
-    return {passed:true,checks:['browser upload and download bytes','draft unchanged without Send','Delete without prompt','reload and Restore','bulk empty confirm/cancel','320px layout and focus']};
+    return {passed:true,checks:['star across reload and delete unstarred','download menu','browser upload and download bytes','draft unchanged without Send','Delete without prompt','reload and Restore','bulk empty confirm/cancel','320px layout and focus']};
 }

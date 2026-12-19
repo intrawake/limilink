@@ -1967,12 +1967,26 @@ async def restore_media(session_id: str, publication_id: str):
         return Response(status_code=204, headers=MEDIA_HEADERS)
 
 
-class EmptyMediaTrashRequest(BaseModel):
+@app.put("/sessions/{session_id}/media/{publication_id}/star", status_code=204)
+async def star_media(session_id: str, publication_id: str, starred: bool):
+    with media_errors():
+        get_media_store().set_star(session_id, publication_id, starred)
+        return Response(status_code=204, headers=MEDIA_HEADERS)
+
+
+class MediaSelection(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=MAX_MEDIA_ITEMS)
 
 
+@app.post("/sessions/{session_id}/media/trash/unstarred", status_code=204)
+async def trash_unstarred_media(session_id: str, request: MediaSelection):
+    with media_errors():
+        get_media_store().trash_unstarred(session_id, request.ids)
+        return Response(status_code=204, headers=MEDIA_HEADERS)
+
+
 @app.post("/sessions/{session_id}/media/trash/empty", status_code=204)
-async def empty_media_trash(session_id: str, request: EmptyMediaTrashRequest):
+async def empty_media_trash(session_id: str, request: MediaSelection):
     with media_errors():
         get_media_store().empty_trash(session_id, request.ids)
         return Response(status_code=204, headers=MEDIA_HEADERS)
