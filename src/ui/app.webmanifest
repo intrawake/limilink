@@ -1,0 +1,22 @@
+{
+  "id": "/",
+  "name": "Limilink",
+  "short_name": "Limilink",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#17191e",
+  "background_color": "#17191e",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "type": "image/png",
+      "sizes": "192x192"
+    },
+    {
+      "src": "/icon-512.png",
+      "type": "image/png",
+      "sizes": "512x512"
+    }
+  ]
+}

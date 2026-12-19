@@ -1,6 +1,7 @@
 # limilink
 
 A mobile-friendly web chat interface for the Pi agent harness.
+To install the web app, open Limilink over HTTPS and choose **Install app** or **Add to Home Screen**.
 
 Session state defaults to `$XDG_STATE_HOME/limilink/sessions` (usually
 `~/.local/state/limilink/sessions`), outside the checkout. Existing config/environment

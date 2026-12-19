@@ -2,6 +2,7 @@
 
 from html.parser import HTMLParser
 from pathlib import Path
+from struct import unpack_from
 from urllib.parse import urlsplit
 
 import pytest
@@ -14,13 +15,17 @@ class EntryAssets(HTMLParser):
     def __init__(self):
         super().__init__()
         self.urls = []
+        self.links = {}
 
     def handle_starttag(self, tag, attrs):
         fields = dict(attrs)
         if tag == "script" and fields.get("src"):
             self.urls.append(fields["src"])
-        if tag == "link" and fields.get("rel") == "stylesheet":
-            self.urls.append(fields["href"])
+        if tag == "link":
+            if fields.get("rel") == "stylesheet":
+                self.urls.append(fields["href"])
+            elif fields.get("rel") in ("manifest", "apple-touch-icon"):
+                self.links[fields["rel"]] = fields["href"]
 
 
 def test_current_entry_references_only_available_assets():
@@ -47,6 +52,22 @@ def test_current_entry_references_only_available_assets():
             assert (
                 response.content == (ui / urlsplit(url).path.lstrip("/")).read_bytes()
             )
+
+
+def test_installed_chat_opens_the_shell_and_serves_its_icons():
+    with TestClient(app) as client:
+        entry = client.get("/")
+        assets = EntryAssets()
+        assets.feed(entry.text)
+        manifest = client.get(assets.links["manifest"]).json()
+        assert manifest["display"] == "standalone"
+        assert client.get(manifest["start_url"]).content == entry.content
+        icons = {icon["sizes"]: icon["src"] for icon in manifest["icons"]}
+        assert assets.links["apple-touch-icon"] in icons.values()
+        for side in (192, 512):
+            png = client.get(icons[f"{side}x{side}"]).content
+            assert png.startswith(b"\x89PNG\r\n\x1a\n")
+            assert unpack_from(">II", png, 16) == (side, side)
 
 
 @pytest.mark.parametrize(
