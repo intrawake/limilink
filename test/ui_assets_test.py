@@ -42,7 +42,7 @@ def test_current_entry_references_only_available_assets():
             "/media.css",
             "/history-view.js?v=4",
             "/reply-state.js?v=1",
-            "/follow.js",
+            "/follow.js?v=reload1",
             "/media.js",
             "/activity.js",
         }

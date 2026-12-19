@@ -1441,6 +1441,57 @@ window.addEventListener('storage', event => {
 });
 byId('new-session-btn').addEventListener('click', createSession);
 byId('refresh-sessions').addEventListener('click', () => refreshSessions());
+
+const reloadKey = 'limilink_reload_v1';
+byId('reload-app')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const label = button.textContent;
+    const error = byId('reload-error');
+    let failure = 'Couldn’t refresh the app. Check your connection and try again.';
+    button.disabled = true;
+    button.textContent = 'Reloading…';
+    error.hidden = true;
+    try {
+        // Reload each asset from the network, even if the browser considers it fresh.
+        const signal = AbortSignal.timeout(15000);
+        async function fresh(url) {
+            const response = await fetch(url, { cache: 'reload', signal });
+            if (!response.ok) throw Error();
+            return response.text();
+        }
+        const shell = new DOMParser().parseFromString(await fresh('/'), 'text/html');
+        if (!shell.getElementById('app')) throw Error();
+        const assets = shell.querySelectorAll('script[src], link[rel="stylesheet"]');
+        await Promise.all([...assets].map(node => fresh(node.src || node.href)));
+
+        failure = 'Couldn’t save drafts or pending messages. App not reloaded.';
+        if (!persistOperations()) throw Error();
+        if (currentSession) drafts.set(currentSession, input.value);
+        const token = Date.now().toString();
+        sessionStorage.setItem(reloadKey, JSON.stringify({ token, drafts: [...drafts].filter(([, text]) => text) }));
+        if (currentSession) rememberSession(currentSession);
+        location.replace('/?refresh=' + token);
+    } catch {
+        error.textContent = failure;
+        error.hidden = false;
+        button.disabled = false;
+        button.textContent = label;
+    }
+});
+
+function restoreReload() {
+    const token = new URLSearchParams(location.search).get('refresh');
+    if (!token) return;
+    history.replaceState(null, '', '/');
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(reloadKey));
+        if (saved?.token !== token) return;
+        for (const [id, text] of saved.drafts) drafts.set(id, text);
+        sessionStorage.removeItem(reloadKey);
+    } catch {
+        notice('Couldn’t restore drafts after refreshing.');
+    }
+}
 byId('sidebar-toggle').addEventListener('click', () => setDrawer(true));
 byId('sidebar-close').addEventListener('click', () => setDrawer(false));
 byId('sidebar-backdrop').addEventListener('click', () => setDrawer(false));
@@ -1497,7 +1548,23 @@ new ResizeObserver(() => {
     else chatGeometry = measureChatGeometry();
     scheduleReplyRead();
 }).observe(chat);
+// After a mobile reload the visible screen can be shorter than the fixed layout
+// viewport, and pan within it. Leave deliberate pinch zoom to the browser.
+function fitVisibleViewport() {
+    const view = window.visualViewport;
+    // Only inset the fixed shell. A stale refresh measurement must never enlarge it.
+    const fit = view && Math.abs(view.scale - 1) < 0.01 && view.height > 0;
+    const gap = fit ? Math.max(0, document.documentElement.clientHeight - Math.min(innerHeight, view.height)) : 0;
+    const top = gap ? Math.min(gap, Math.max(0, view.offsetTop)) : 0;
+    app.style.top = top ? `${top}px` : '';
+    app.style.bottom = gap > top ? `${gap - top}px` : '';
+}
+fitVisibleViewport();
+window.addEventListener('pageshow', fitVisibleViewport);
+window.addEventListener('resize', () => requestAnimationFrame(fitVisibleViewport));
+window.visualViewport?.addEventListener('scroll', fitVisibleViewport);
 window.visualViewport?.addEventListener('resize', () => {
+    fitVisibleViewport();
     if (isScrolledToBottom) pinChatToBottom();
 });
 document.addEventListener('click', event => {
@@ -1533,6 +1600,7 @@ async function initialize() {
             onPrepend: () => { isScrolledToBottom = false; chatGeometry = measureChatGeometry(); scheduleReplyRead(); },
         });
         restoreOperations();
+        restoreReload();
         await readSessions();
         readSucceeded = true;
         await selectAvailableSession();
@@ -1541,5 +1609,6 @@ async function initialize() {
         else notice(`Could not load sessions: ${error.message}`);
     } finally { setSidebarBusy(false); startPolling(); syncReplyBatch(); }
     if (readSucceeded && !sessions.length) await createSession();
+    requestAnimationFrame(fitVisibleViewport);
 }
 initialize();

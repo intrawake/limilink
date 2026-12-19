@@ -620,7 +620,7 @@ def test_sidebar_assets_use_correct_create_endpoint():
     """Both initial and explicit creation share POST /sessions, never a made-up ID."""
     html = client.get("/").text
     assert 'id="session-sidebar"' in html
-    assert 'src="/follow.js"' in html
+    assert 'src="/follow.js?v=reload1"' in html
     assert 'href="/arrange.css"' in html
     assert 'id="rename-current"' not in html
     assert 'id="reorder-hint"' not in html
@@ -631,7 +631,7 @@ def test_sidebar_assets_use_correct_create_endpoint():
     )
     assert 'id="session-search"' not in html
     assert 'id="session-select"' not in html
-    response = client.get("/follow.js")
+    response = client.get("/follow.js?v=reload1")
     assert response.status_code == 200
     script = response.text
     assert "api('/sessions', { method: 'POST' })" in script

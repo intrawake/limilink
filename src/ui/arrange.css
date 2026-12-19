@@ -9,6 +9,8 @@
     --input: #242831;
 }
 * { box-sizing: border-box; }
+/* Only the message list and drawers should scroll, never the page behind them. */
+html, body { height: 100%; overflow: hidden; }
 body, h1, h2, p, ol { margin: 0; }
 body { background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
 button, input, textarea { font: inherit; }
@@ -19,13 +21,17 @@ button:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus
     outline: 2px solid var(--accent); outline-offset: 3px;
 }
 [hidden] { display: none !important; }
-#app { display: flex; height: 100dvh; overflow: hidden; }
+#app { position: fixed; inset: 0; display: flex; overflow: clip; contain: layout; }
+@media (display-mode: standalone) {
+    #app { max-height: 100svh; }
+}
 #session-sidebar {
     width: 292px; flex-shrink: 0; display: flex; flex-direction: column;
     background: var(--panel); border-right: 1px solid var(--line); min-height: 0;
 }
 .sidebar-heading { display: flex; align-items: center; justify-content: space-between; padding: 24px 20px 18px; }
-.brand { font-size: 13px; font-weight: 750; letter-spacing: .2em; color: var(--accent); }
+#reload-error { margin: 0 16px 10px; color: var(--accent); font-size: 13px; }
+.brand { background: none; padding: 8px 0; font-size: 13px; font-weight: 750; letter-spacing: .2em; color: var(--accent); }
 .icon-button { background: transparent; border-radius: 7px; min-width: 36px; min-height: 36px; font-size: 20px; }
 .icon-button:hover, .quiet-button:hover, summary:hover { background: #30343d; }
 .new-session {
@@ -103,7 +109,7 @@ header { display: flex; align-items: center; gap: 12px; padding: 17px 24px; bord
 .retry-history { margin-top: 12px; }
 #typing { padding: 5px max(24px, calc((100% - 900px) / 2)); color: var(--muted); font-size: 13px; }
 #input-area { display: flex; gap: 10px; align-items: flex-end; padding: 18px max(24px, calc((100% - 900px) / 2)); padding-bottom: max(18px, env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); }
-#message-input { flex: 1; min-width: 0; min-height: 46px; max-height: 150px; resize: none; padding: 11px 13px; border: 1px solid #454a56; border-radius: 12px; background: var(--input); color: inherit; font-size: 16px; line-height: 1.4; }
+#message-input { flex: 1; min-width: 0; min-height: 46px; max-height: min(150px, 25dvh); resize: none; padding: 11px 13px; border: 1px solid #454a56; border-radius: 12px; background: var(--input); color: inherit; font-size: 16px; line-height: 1.4; }
 #send-btn, .primary-button { background: var(--accent); color: #251b20; border-radius: 10px; padding: 10px 18px; font-weight: 650; min-height: 46px; }
 #send-btn:hover:not(:disabled), .primary-button:hover:not(:disabled) { background: #ffa19a; }
 dialog { background: #22252d; color: var(--text); border: 1px solid #4b505c; border-radius: 14px; width: min(420px, calc(100vw - 32px)); padding: 24px; margin: auto; }

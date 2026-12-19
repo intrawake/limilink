@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="/media.css">
     <script src="/history-view.js?v=4" defer></script>
     <script src="/reply-state.js?v=1" defer></script>
-    <script src="/follow.js" defer></script>
+    <script src="/follow.js?v=reload1" defer></script>
     <script src="/media.js" defer></script>
     <script src="/activity.js" defer></script>
 </head>
@@ -23,9 +23,10 @@
         <button id="sidebar-backdrop" aria-label="Close sessions" tabindex="-1" hidden></button>
         <aside id="session-sidebar" aria-label="Sessions">
             <div class="sidebar-heading">
-                <span class="brand">LIMILINK</span>
+                <button id="reload-app" class="brand" title="Reload Limilink" aria-label="Reload Limilink">LIMILINK ↻</button>
                 <button id="sidebar-close" class="icon-button mobile-only" aria-label="Close sessions">×</button>
             </div>
+            <p id="reload-error" role="alert" hidden></p>
             <div class="session-list-heading">
                 <button id="new-session-btn" class="new-session" aria-label="New session" title="New session">＋ New</button>
                 <h2>Sessions <span id="session-count">0</span></h2>

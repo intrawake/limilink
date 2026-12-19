@@ -34,6 +34,54 @@ async page => {
         check(create.x < refresh.x && Math.abs(create.y - refresh.y) < 1 && create.width < 100, 'Compact leftmost New/Refresh row changed');
         await phone.locator('#sidebar-close').click();
         check(await phone.locator('#session-sidebar').evaluate(element => element.inert), 'Close button failed');
+        const draft = 'A line of draft text\n'.repeat(12);
+        const input = phone.locator('#message-input');
+        await input.fill(draft);
+        await input.blur();
+        await phone.setViewportSize({ width: 390, height: 220 });
+        await input.focus();
+        const header = phone.locator('#conversation > header');
+        check((await header.boundingBox()).y === 0, 'Focusing a tall draft scrolled the header away');
+        check(await input.evaluate(node => node.getBoundingClientRect().bottom <= innerHeight), 'Keyboard hid the composer');
+        await input.blur();
+        await phone.setViewportSize({ width: 390, height: 844 });
+        // Simulate extra document scroll range left by a mobile viewport change.
+        await phone.evaluate(() => { document.body.style.minHeight = '120vh'; });
+        await phone.mouse.move(180, 30);
+        await phone.mouse.wheel(0, 100);
+        await phone.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        check(await phone.evaluate(() => scrollY === 0), 'Scrolling over the toolbar moved the page');
+        await phone.evaluate(() => window.scrollTo(0, 100));
+        check((await header.boundingBox()).y === 0, 'Outer page scroll moved the toolbar');
+        check(await input.inputValue() === draft, 'Viewport change lost the draft');
+        // During refresh the first measurement can be stale, then settle without a viewport event.
+        await phone.addInitScript(() => {
+            Object.defineProperties(visualViewport, {
+                height: { configurable: true, get: () => document.querySelector('#new-session-btn')?.disabled ? innerHeight + 80 : innerHeight - 96 },
+                scale: { configurable: true, value: 1.0001 },
+            });
+        });
+        await phone.reload();
+        await phone.waitForFunction(() => !document.querySelector('#new-session-btn').disabled);
+        for (const top of [0, 96]) {
+            const visible = await phone.evaluate(async offset => {
+                if (offset) {
+                    Object.defineProperty(visualViewport, 'offsetTop', { value: offset });
+                    visualViewport.dispatchEvent(new Event('scroll'));
+                }
+                await new Promise(requestAnimationFrame);
+                const bar = document.querySelector('#conversation > header').getBoundingClientRect();
+                const composer = document.querySelector('#input-area').getBoundingClientRect();
+                return bar.top === offset && composer.bottom === offset + visualViewport.height;
+            }, top);
+            check(visible, `Toolbar and composer did not fit after reload at offset ${top}`);
+        }
+        await phone.evaluate(async () => {
+            Object.defineProperty(visualViewport, 'height', { value: innerHeight + 80 });
+            window.dispatchEvent(new Event('resize'));
+            await new Promise(requestAnimationFrame);
+        });
+        check(await phone.locator('#input-area').evaluate(el => el.getBoundingClientRect().bottom === innerHeight), 'Stale height pushed the composer below the layout viewport');
         check(posts === 0, 'Opening/closing drawer sent or created something');
         return { passed: true, edgeInterception: false, compactToolbar: true, menuButton: true, providers: 0 };
     } finally { await context.close(); }
