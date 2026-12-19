@@ -29,6 +29,7 @@ from session_media import MAX_ITEMS as MAX_MEDIA_ITEMS, MediaStore
 from session_media import PRIVATE as MEDIA_HEADERS
 from runtime_paths import config_path, get_sessions_dir
 from pi_session import continued_session_identity
+import pin_storage
 
 from session_layout import (
     SESSION_STAGING_PREFIX,
@@ -73,16 +74,21 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def app_lifespan(app: FastAPI):
     owner = get_delivery_owner()
+    store = get_media_store()
     sweep_session_trash()
     worker = asyncio.create_task(trash_worker())
+    cleanup = asyncio.create_task(pin_storage.cleanup_worker(owner.root, store.pin_dir))
     try:
         yield
     finally:
         await owner.close()
         delivery_owners.pop(str(owner.root), None)
         worker.cancel()
+        cleanup.cancel()
         with suppress(asyncio.CancelledError):
             await worker
+        with suppress(asyncio.CancelledError):
+            await cleanup
 
 
 app = FastAPI(lifespan=app_lifespan)
@@ -1880,7 +1886,12 @@ def get_media_store():
     key = str(owner.root)
     store = media_stores.get(key)
     if store is None or store.owner is not owner:
-        store = MediaStore(owner, session_admission, lifecycle_gate)
+        store = MediaStore(
+            owner,
+            session_admission,
+            lifecycle_gate,
+            pin_storage.configured_path(*load_config()),
+        )
         media_stores[key] = store
     return store
 
@@ -1983,7 +1994,9 @@ async def get_media_content(
     session_id: str, publication_id: str, request: Request, download: bool = False
 ):
     with media_errors():
-        return get_media_store().content(session_id, publication_id, request, download)
+        return await get_media_store().serve(
+            session_id, publication_id, request, download
+        )
 
 
 class RecoveryRequest(BaseModel):

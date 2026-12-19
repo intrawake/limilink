@@ -24,6 +24,9 @@ import uuid
 from fastapi import HTTPException
 from starlette.responses import StreamingResponse
 
+import pin_storage
+from pin_storage import open_dir
+
 MAX_BYTES = 64 * 1024**2
 MAX_SESSION_BYTES = 512 * 1024**2
 MAX_ITEMS = 128
@@ -152,17 +155,13 @@ def recognize(head, tail, size):
     )
 
 
-def open_dir(stack, parent, name, *, create=False):
-    if create:
-        try:
-            os.mkdir(name, 0o700, dir_fd=parent)
-        except FileExistsError:
-            pass
-    fd = os.open(
-        name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent
-    )
-    stack.callback(os.close, fd)
-    return fd
+def write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        count = os.write(fd, view)
+        if not count:
+            raise OSError("Short media write")
+        view = view[count:]
 
 
 def open_file(parent, name):
@@ -218,6 +217,10 @@ def metadata_at(directory, rid, sid):
         or filename(value["name"]) != value["name"]
     ):
         fail(409, "Media metadata cannot be verified")
+    if exists(directory, "blob"):
+        if exists(directory, "data"):
+            fail(409, "Conflicting pin storage")
+        return public(sid, value)
     fd = open_file(directory, "data")
     try:
         if os.fstat(fd).st_size != value["size"]:
@@ -241,7 +244,8 @@ def exists(directory, name):
     return True
 
 
-def reclaim(publication):
+def reclaim(root, publication):
+    pin_storage.discard(root, publication)
     try:
         os.unlink("data", dir_fd=publication)
     except FileNotFoundError:
@@ -294,13 +298,14 @@ class MediaStream(StreamingResponse):
                     headers["Content-Range"] = f"bytes {start}-{end}/{total}"
         headers["Content-Length"] = str(length)
 
-        def chunks():
-            os.lseek(fd, start, os.SEEK_SET)
+        async def chunks():
+            offset = start
             remaining = length if request.method != "HEAD" else 0
             while remaining:
-                data = os.read(fd, min(65536, remaining))
+                data = await pin_storage.io(os.pread, fd, min(65536, remaining), offset)
                 if not data:
                     raise OSError("Media changed during transfer")
+                offset += len(data)
                 remaining -= len(data)
                 yield data
 
@@ -312,11 +317,16 @@ class MediaStream(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            self.ownership.close()
+            await pin_storage.io(self.ownership.close)
 
 
 class MediaStore:
-    def __init__(self, owner, admission, gate):
+    def __init__(self, owner, admission, gate, pin_dir=None):
+        if pin_dir is not None and (
+            pin_dir.is_relative_to(owner.root) or owner.root.is_relative_to(pin_dir)
+        ):
+            raise ValueError("pin_dirpath and session storage must be separate")
+        self.pin_dir = pin_dir
         self.owner, self.root, self.admission, self.gate = (
             owner,
             owner.root,
@@ -432,7 +442,7 @@ class MediaStore:
                         os.fsync(directory)
                     else:
                         publication = open_dir(stack, directory, removed)
-                    reclaim(publication)
+                    reclaim(self.root, publication)
 
     def content(self, sid, rid, request, download=False):
         identity(rid)
@@ -444,13 +454,48 @@ class MediaStore:
             with self.lock(sid):
                 publication = open_dir(resources, directory, rid)
                 item = metadata_at(publication, rid, sid)
-                fd = open_file(publication, "data")
-                resources.callback(os.close, fd)
-                if os.fstat(fd).st_size != item["size"]:
-                    fail(409, "Media changed before transfer")
+                if exists(publication, "blob"):
+                    owner, pin, key = pin_storage.reference(
+                        resources, publication, "blob", self.pin_dir
+                    )
+                    if (owner, pin) != (sid, rid):
+                        fail(409, "Pin reference does not match its publication")
+                else:
+                    key = None
+                    fd = open_file(publication, "data")
+                    resources.callback(os.close, fd)
+            if key is not None:
+                try:
+                    fd = pin_storage.open_blob(resources, self.pin_dir, sid, rid, key)
+                except FileNotFoundError:
+                    fail(503, "Pin storage unavailable")
+            if os.fstat(fd).st_size != item["size"]:
+                fail(409, "Media changed before transfer")
             response = MediaStream(setup, fd, item, request, download)
             response.ownership = setup.pop_all()
             return response
+
+    async def serve(self, sid, rid, request, download):
+        # Keep cancellation during a slow open from stranding the response's leases.
+        with ExitStack() as pending:
+
+            def prepare():
+                response = self.content(sid, rid, request, download)
+                pending.callback(response.ownership.close)
+                return response
+
+            response = await pin_storage.io(prepare)
+            pending.pop_all()
+            return response
+
+    def discard_stage(self, directory, stage):
+        with ExitStack() as stack:
+            try:
+                publication = open_dir(stack, directory, stage)
+            except FileNotFoundError:
+                return  # Already published.
+            pin_storage.discard(self.root, publication)
+        shutil.rmtree(stage, dir_fd=directory)
 
     async def upload(self, sid, rid, name, request, *, allow_file=False):
         identity(rid)
@@ -473,29 +518,21 @@ class MediaStore:
                     if sid not in self.cleaned:
                         for old in os.listdir(directory):
                             if re.fullmatch(r"\.stage-[0-9a-f]{32}", old):
-                                shutil.rmtree(old, dir_fd=directory)
+                                self.discard_stage(directory, old)
                             elif re.fullmatch(r"\.removed-[0-9a-f]{32}", old):
                                 with ExitStack() as stack:
-                                    reclaim(open_dir(stack, directory, old))
+                                    reclaim(self.root, open_dir(stack, directory, old))
                         self.cleaned.add(sid)
                 stage = ".stage-" + uuid.uuid4().hex
                 os.mkdir(stage, 0o700, dir_fd=directory)
                 try:
                     with ExitStack() as temporary:
                         stage_fd = open_dir(temporary, directory, stage)
-                        fd = os.open(
-                            "data",
-                            os.O_WRONLY
-                            | os.O_CREAT
-                            | os.O_EXCL
-                            | os.O_NOFOLLOW
-                            | os.O_CLOEXEC,
-                            0o600,
-                            dir_fd=stage_fd,
-                        )
                         digest = hashlib.sha256()
                         prefix, tail, size = b"", b"", 0
-                        with os.fdopen(fd, "wb") as output:
+                        async with pin_storage.destination(
+                            stage_fd, self.pin_dir, sid, rid
+                        ) as fd:
                             async with asyncio.timeout(UPLOAD_SECONDS):
                                 async for chunk in request.stream():
                                     size += len(chunk)
@@ -506,7 +543,7 @@ class MediaStore:
                                         : max(0, PREFIX_BYTES - len(prefix))
                                     ]
                                     tail = (tail + chunk[-16:])[-16:]
-                                    output.write(chunk)
+                                    await pin_storage.io(write_all, fd, chunk)
                             if declared is not None and size != int(declared):
                                 fail(400, "Uploaded bytes disagree with Content-Length")
                             try:
@@ -515,8 +552,7 @@ class MediaStore:
                                 if exc.status_code != 415 or not allow_file or not size:
                                     raise
                                 mime = DOWNLOAD_ONLY
-                            output.flush()
-                            os.fsync(output.fileno())
+                            await pin_storage.io(os.fsync, fd)
                         item = {
                             "version": 1,
                             "id": rid,
@@ -586,10 +622,6 @@ class MediaStore:
                             os.fsync(session)
                         return public(sid, item), True
                 finally:
-                    # A renamed final publication is never removed on uncertainty.
-                    try:
-                        shutil.rmtree(stage, dir_fd=directory)
-                    except FileNotFoundError:
-                        pass
+                    self.discard_stage(directory, stage)
         finally:
             self.inflight -= 1

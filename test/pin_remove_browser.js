@@ -35,12 +35,9 @@ async page => {
     const bytes = await page.request.get(base + note.url);
     check(await bytes.text() === 'Browser upload: note.txt', 'Download changed the file');
     check((await draft.inputValue()) === 'Please read this.', 'Upload changed the draft');
-    await page.getByRole('button', {name:'Use note.txt in chat'}).click();
-    check((await draft.inputValue()) === 'Please read this.\n\nFile: .media/' + note.id + '/data', 'Use in chat did not add local path');
-    check(await page.evaluate(() => document.activeElement.id === 'message-input'), 'Use in chat did not focus composer');
+    check(!await page.getByRole('button', {name:/Use .* in chat/}).count(), 'Unexpected draft insertion action');
     const operations = await (await page.request.get(base + '/sessions/session_a/operations')).json();
-    check(operations.operations.length === 0, 'Upload or Use in chat sent a message');
-    await pins.click();
+    check(operations.operations.length === 0, 'Upload sent a message');
     await page.evaluate(() => { window.pinConfirms = []; window.confirm = text => { pinConfirms.push(text); return false; }; });
     await del('other.txt').click();
     await del('other.txt').waitFor({state:'hidden'});
@@ -67,5 +64,5 @@ async page => {
     check(await page.evaluate(() => pinConfirms.length === 2 && pinConfirms.every(s => s.includes('2 files'))), 'Empty Trash did not confirm the group once per click');
     check((await listing()).trash.length === 0, 'Trash not emptied');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile overflow');
-    return {passed:true,checks:['browser upload and download bytes','draft path without Send','Delete without prompt','reload and Restore','bulk empty confirm/cancel','320px layout and focus']};
+    return {passed:true,checks:['browser upload and download bytes','draft unchanged without Send','Delete without prompt','reload and Restore','bulk empty confirm/cancel','320px layout and focus']};
 }

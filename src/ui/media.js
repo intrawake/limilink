@@ -118,17 +118,9 @@ class SessionMediaShelf {
         const remove = this.button('Delete', `Delete pin ${item.name}`, () => {
             void this.changePin(item, remove, false);
         });
-        const use = this.button('Use in chat', `Use ${item.name} in chat`, () => {
-            if (item.session_id !== currentSession || !this.cards.has(item.id)) return;
-            const reference = `File: .media/${item.id}/data`;
-            input.value += (input.value ? '\n\n' : '') + reference;
-            input.dispatchEvent(new Event('input', {bubbles: true}));
-            this.setOpen(false, false);
-            input.focus();
-        });
         const card = {node, player, item, remove};
         const actions = document.createElement('div'); actions.className = 'media-actions';
-        actions.append(download, use, remove);
+        actions.append(download, remove);
         node.append(title, actions);
         return card;
     }

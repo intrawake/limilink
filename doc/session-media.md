@@ -1,6 +1,6 @@
 # Session pins and uploads
 
-In **Pins**, choose **Upload** to add a file to the conversation. **Use in chat** adds its path to the draft without sending. **Delete** moves a pin to **Trash** without a prompt. **Restore** brings it back with the same path. **Empty Trash** permanently deletes the reviewed copies after one confirmation.
+In **Pins**, choose **Upload** to add a file to the conversation. Uploading leaves your draft unchanged. **Delete** moves a pin to **Trash** without a prompt. **Restore** brings it back with the same path. **Empty Trash** permanently deletes the reviewed copies after one confirmation.
 
 An assistant can publish a **copy** of a completed local image/audio file to the current session. Pins show previews, native audio controls and original-file download links, newest first. They survive source-file cleanup, browser reloads and service process restarts.
 
@@ -18,10 +18,10 @@ If a response is lost, inspect `GET /sessions/{sid}/media/{id}`. Same ID plus ma
 
 ## Scope and privacy
 
-- Publishing and uploading do not call an agent, alter prompts or history, or notify Discord. They work during an active turn. The assistant can read a referenced upload from `.media/<id>/data` in its session directory. Limilink does not execute or extract uploads. Upload/stream leases count as broad session liveness without blocking Send.
+- Publishing and uploading do not call an agent, alter prompts or history, or notify Discord. They work during an active turn. Read a referenced upload via its session content URL. The local `.media/<id>/data` path exists only for locally stored pins. Limilink does not execute or extract uploads. Upload/stream leases count as broad session liveness without blocking Send.
 - Media is outside the static tree. **The routes have the same access perimeter as Limilink, not separate authentication or secret-link security.** Random IDs do not make links private. Fleet's intended deployment restricts its Tailscale forwarding to the configured laptop and phone; verify the actual perimeter before activation. Do not expose these unauthenticated routes publicly.
 - Each session owns its shelf and pin Trash. Trashed pins cannot be opened through their old links until restored. Removing a pin never touches the original source file. Trashing a whole session blocks new uploads and reads until Undo; existing transfers keep their leases. Physical whole-session deletion reclaims pins, trash and stages.
-- No Google Drive, external upload host, media generation, transcoding or provider calls are involved. URLs are relative to the existing Limilink origin, not the CLI's loopback hostname.
+- No Google Drive, external upload API, media generation, transcoding or provider calls are involved. URLs are relative to the existing Limilink origin, not the CLI's loopback hostname.
 
 ## Limits and formats
 
@@ -32,7 +32,19 @@ If a response is lost, inspect `GET /sessions/{sid}/media/{id}`. Same ID plus ma
 
 ## Storage and HTTP
 
-Raw `PUT /sessions/{sid}/media/{32hexid}?filename={display_name}` stages bytes under a unique private directory and checks their size and type. The browser adds `allow_file=true` to accept download-only files. Filesystem names are fixed/generated, never derived from the display filename. Complete data/metadata are flushed before one short lifecycle/quota/identity-checked directory rename publishes the immutable pin. File/directory fsyncs are attempted before reporting success; this is not a promise of hardware/power-loss durability. An error after rename leaves the published pin intact and requires exact observation.
+By default, uploads live in the session’s private `.media` directory. To put new payloads on another filesystem, create a dedicated private directory outside the sessions root and static tree (mode 0700), then configure the web service and restart it:
+
+```sxpb
+(pin_dirpath "/private/limilink-pins")
+```
+
+Relative paths are based on the configuration directory. Keep this path stable and ensure the directory exists only on the intended mount. Limilink never creates the configured root or falls back to local writes when it is missing. It does not watch directories, import loose files or move existing pins. The browser and `share_media.py` use the same upload route.
+
+With `pin_dirpath`, each upload streams to `<pin_dirpath>/<session_id>/<pin_id>/<unique_object_id>` without a local payload copy. Publication, metadata, Trash and quota accounting stay in the session. Listing never reads the mount; a listing confirms registration, not that the mount is healthy. Content requests open the registered object and check its size. Back up both locations together. Do not edit objects or repoint the directory: references are bound to the configured path.
+
+Empty Trash and final session deletion queue the exact objects for removal in local `.pin-discard-*` records. Open downloads can finish. One cleanup task retries pending removals after a restart or storage outage; it does not scan the mount. Failed or duplicate uploads discard only their own unique objects. Older local pins retain their original URLs and lifecycle.
+
+Raw `PUT /sessions/{sid}/media/{32hexid}?filename={display_name}` stages a private upload and checks its size and type. The browser adds `allow_file=true` to accept download-only files. Filesystem names are fixed/generated, never derived from the display filename. Data and metadata are flushed before one short lifecycle/quota/identity-checked local directory rename publishes the immutable pin. File/directory fsyncs are attempted before reporting success; this is not a promise of hardware/power-loss durability. An error after rename leaves the published pin intact and requires exact observation.
 
 - `GET /sessions/{sid}/media`: `{revision, media, trash}`; pass the previous `revision` to receive `{revision, unchanged:true}` when unchanged.
 - `GET /sessions/{sid}/media/{id}`: `{media}` exact observation of an active pin.

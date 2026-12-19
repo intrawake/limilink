@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
+from pin_storage import discard_session
 from session_lease import SessionLeaseBusy, session_lease
 
 
@@ -185,6 +186,7 @@ def delete_session_now(root: Path, session_id: str):
         data["trash_deadlines"][session_id] = 0
         # Persist the tombstone BEFORE irreversible removal, even on partial failure.
         _write(root, data)
+        discard_session(root, session_id)
         shutil.rmtree(root / session_id)
         _write(root, _prune(data, _session_ids(root)))
 
@@ -218,6 +220,7 @@ def expire_session_trash(
                     # if the wall clock moves backward after a partial failure.
                     data["trash_deadlines"][key] = 0
                     _write(root, data)
+                    discard_session(root, key)
                     shutil.rmtree(root / key)
                     data = _prune(data, _session_ids(root))
                     _write(root, data)
