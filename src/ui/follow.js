@@ -202,7 +202,8 @@ function sessionTitle(id) {
 function updateHeading() {
     byId('session-title').textContent = sessionTitle(currentSession);
     byId('session-title').classList.toggle('trashed', isTrashed(currentSession));
-    byId('session-directory').textContent = currentSession || '';
+    const channel = sessions.find(s => s.id === currentSession)?.name;
+    byId('session-directory').textContent = channel ? `#${channel} · ${currentSession}` : currentSession || '';
     document.title = currentSession ? `${sessionTitle(currentSession)} · Limilink` : 'Limilink Proxy';
 }
 
@@ -293,6 +294,7 @@ function renderSessions() {
         const row = document.createElement('li');
         row.className = 'session-row status-slotted';
         row.dataset.sessionId = session.id;
+        row.classList.toggle('channel', !!session.name);
         row.classList.toggle('selected', session.id === currentSession);
         row.classList.toggle('busy', isWorking(session.id));
         row.classList.toggle('unread', !!replies?.isUnread(session.id));
@@ -324,7 +326,7 @@ function renderSessions() {
         name.title = session.title;
         const directory = document.createElement('span');
         directory.className = 'session-id';
-        directory.textContent = session.id;
+        directory.textContent = session.name ? `#${session.name}` : session.id;
         if (isTrashed(session.id)) {
             directory.classList.add('trash-countdown');
             directory.dataset.deleteAt = session.delete_at;
@@ -377,9 +379,16 @@ function renderSessions() {
         const trash = document.createElement('button');
         trash.type = 'button';
         trash.className = 'trash-button';
-        trash.textContent = isTrashed(session.id) ? '↶' : '🗑';
-        trash.setAttribute('aria-label', isTrashed(session.id) ? `Undo trash for ${session.title}` : `Trash ${session.title}`);
-        trash.title = isTrashed(session.id) ? 'Undo trash' : 'Trash for 60 seconds, then delete';
+        const undo = isTrashed(session.id);
+        if (session.name) {
+            trash.textContent = undo ? '↶' : 'Reset';
+            trash.setAttribute('aria-label', `${undo ? 'Undo reset' : 'Reset'} #${session.name}`);
+            trash.title = 'Reset this channel, including pins. Undo within 60 seconds.';
+        } else {
+            trash.textContent = undo ? '↶' : '🗑';
+            trash.setAttribute('aria-label', undo ? `Undo trash for ${session.title}` : `Trash ${session.title}`);
+            trash.title = undo ? 'Undo trash' : 'Trash for 60 seconds, then delete';
+        }
         trash.disabled = sidebarBusy;
         trash.addEventListener('click', () => setTrashed(session.id, !isTrashed(session.id)));
         row.append(handle, link, menu, trash);
@@ -592,20 +601,25 @@ async function readSessions() {
     } finally { clearTimeout(timeout); }
 }
 
-async function selectAvailableSession() {
+async function selectAvailableSession(previousName) {
     if (sessions.some(session => session.id === currentSession)) return;
+    const replacement = previousName && sessions.find(session => session.name === previousName);
     const last = currentSession ? null : savedSession();
-    await selectSession(sessions.find(session => session.id === last)?.id ?? sessions[0]?.id ?? null, false);
+    await selectSession(replacement?.id ?? sessions.find(session => session.id === last)?.id ?? sessions[0]?.id ?? null, false);
 }
 
 function paintTrashCountdowns() {
     const now = (Date.now() + serverClockOffset) / 1000;
     for (const countdown of sessionList.querySelectorAll('.trash-countdown')) {
         const seconds = Math.max(0, Math.ceil(Number(countdown.dataset.deleteAt) - now));
-        countdown.textContent = seconds ? `Deleting in ${seconds}s · Undo ↶` : 'Deletion pending';
-        const undo = countdown.closest('.session-row').querySelector('.trash-button');
+        const row = countdown.closest('.session-row');
+        const channel = row.classList.contains('channel');
+        countdown.textContent = seconds
+            ? `${channel ? 'Reset' : 'Deleting'} in ${seconds}s · Undo ↶`
+            : channel ? 'Reset pending' : 'Deletion pending';
+        const undo = row.querySelector('.trash-button');
         undo.disabled = sidebarBusy || seconds === 0;
-        undo.title = seconds ? 'Undo trash' : 'Undo window ended; waiting for deletion';
+        undo.title = seconds ? (channel ? 'Undo reset' : 'Undo trash') : 'Undo window ended; waiting for deletion';
     }
 }
 
@@ -625,8 +639,9 @@ async function refreshSessions(automatic = false) {
     setSidebarBusy(true);
     if (!automatic) notice();
     try {
+        const previous = sessions;
         await readSessions();
-        await selectAvailableSession();
+        await selectAvailableSession(previous.find(s => s.id === currentSession)?.name);
         if (!currentSession) connectionStatus();
     } catch (error) {
         if (!automatic) notice(`Could not refresh sessions: ${error.message}`);

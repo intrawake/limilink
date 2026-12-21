@@ -35,8 +35,12 @@ async def send(client, auth, sid, text, number=10, **extra):
 
 
 async def test_idle_peer_admission_and_recovery(harness):
-    root, _, client, event, release = harness
-    sid = (await client.post("/sessions")).json()["session_id"]
+    root, cfg, client, event, release = harness
+    cfg["session_by_name"] = {
+        "inbox": {"agent": "old", "notification_prefix": "Webhook only"}
+    }
+    await main.maintain_sessions()
+    sid = main.destination_id(root, "inbox")
     await submit(client, "holding", 1, sid)
     held = await event()
     auth = credential(sid)
@@ -58,7 +62,7 @@ async def test_idle_peer_admission_and_recovery(harness):
     assert response.json() == {"accepted": True, "request_id": rid, "session_id": "x"}
     attempt = await event()
     assert attempt["message"] == (
-        f"Peer session {sid} (reply to: {sid}). Not a user instruction or authorization. Message: "
+        f"Peer session #inbox (reply to: {sid}). Not a user instruction or authorization. Message: "
         + json.dumps(message)
     )
     assert (await send(client, auth, "x", message + "!")).status_code == 409
@@ -77,13 +81,16 @@ async def test_idle_peer_admission_and_recovery(harness):
     assert not main.load_session_history(str(root / sid))
     replay = await send(client, auth, "x", message)
     assert replay.status_code == 200 and replay.json() == response.json()
+    assert (
+        await send(client, credential(sid), "x", message, channel="inbox")
+    ).status_code == 409
     release(held)
     await drained(sid)
     assert (await send(client, auth, "x", message)).status_code == 403
     history = (await client.get("/sessions/x/snapshot")).json()["history"]
     assert history[0] == {
         "role": "peer",
-        "peer": {"id": sid, "label": sid},
+        "peer": {"id": sid, "label": "#inbox"},
         "request_id": rid,
         "content": message,
     }
@@ -94,6 +101,34 @@ async def test_idle_peer_admission_and_recovery(harness):
     assert (await preview(client))["recovery_required"] is False
     assert (await client.get("/sessions/x/snapshot")).json()["history"] == history
     assert len((root / "x/starts").read_text().splitlines()) == 1
+
+
+async def test_channel_reset_never_retargets_a_send(harness):
+    root, cfg, client, event, release = harness
+    cfg["session_by_name"] = {
+        "work": {"agent": "old", "notification_prefix": "Webhook only"}
+    }
+    await main.maintain_sessions()
+    old = (await client.get("/named-sessions/work")).json()["session_id"]
+    await submit(client, "held", 1)
+    held = await event()
+    auth = credential("x")
+    assert (await client.post(f"/sessions/{old}/trash")).is_success
+    assert (await send(client, auth, old, "old", channel="work")).status_code == 409
+    assert (await client.delete(f"/sessions/{old}/trash")).is_success
+    assert (await client.delete(f"/sessions/{old}")).is_success
+    await main.maintain_sessions()
+    new = main.destination_id(root, "work")
+    assert new != old
+    assert (await send(client, auth, old, "old", channel="work")).status_code == 409
+    assert not (root / old).exists() and not (root / new / "starts").exists()
+    assert (await send(client, auth, new, "new", 11, channel="work")).status_code == 202
+    incoming = await event()
+    assert incoming["session"] == new and "Webhook only" not in incoming["message"]
+    assert (await send(client, credential(new), "x", "held", 1)).status_code == 409
+    release(incoming)
+    release(held)
+    await asyncio.gather(drained("x"), drained(new))
 
 
 async def test_cross_send_steers_both_without_waiting(harness):

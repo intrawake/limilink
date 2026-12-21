@@ -75,6 +75,8 @@ input { background: var(--input); color: inherit; border: 1px solid var(--line);
 .menu-items button:hover { background: #3a3e49; }
 .trash-button { background: none; color: var(--muted); flex-shrink: 0; min-width: 32px; min-height: 36px; border-radius: 7px; font-size: 18px; }
 .trash-button:hover:not(:disabled) { background: #3b2b30; color: #ffb0a9; }
+.session-row.channel:not(.trashed) .session-id { color: var(--accent); font-weight: 600; }
+.session-row.channel:not(.trashed) .trash-button { font-size: 12px; padding: 0 6px; }
 .session-row.trashed .session-name, #session-title.trashed { color: #90949c; }
 .session-row.trashed .session-id { color: #90949c; font: 11px/1.5 system-ui, sans-serif; }
 .session-row.trashed .drag-handle { visibility: hidden; }

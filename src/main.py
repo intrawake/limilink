@@ -25,15 +25,17 @@ import sxpb
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import AliasChoices, BaseModel, Field, StrictBool, field_validator
 from session_media import MAX_ITEMS as MAX_MEDIA_ITEMS, MediaStore
 from session_media import PRIVATE as MEDIA_HEADERS
 from runtime_paths import config_path, get_sessions_dir
 from pi_session import continued_session_identity
+import channel_notifications
 import pin_storage
 import peer_messages
 
 from session_layout import (
+    DESTINATION_NAME,
     SESSION_STAGING_PREFIX,
     InvalidSessionOrder,
     TrashExpired,
@@ -41,10 +43,12 @@ from session_layout import (
     expire_session_trash,
     has_due_trash,
     list_session_details,
+    publish_named_session,
     queue_session_trash,
     rename_session,
     reorder_sessions,
     restore_session,
+    session_bindings,
     trash_deadline,
 )
 
@@ -77,7 +81,7 @@ logger = logging.getLogger(__name__)
 async def app_lifespan(app: FastAPI):
     owner = get_delivery_owner()
     store = get_media_store()
-    sweep_session_trash()
+    await maintain_sessions()
     worker = asyncio.create_task(trash_worker())
     cleanup = asyncio.create_task(pin_storage.cleanup_worker(owner.root, store.pin_dir))
     try:
@@ -260,10 +264,10 @@ def session_admission(root: Path, session_id: str, *, exclusive=False):
                     del session_activity[key]
 
 
-def sweep_session_trash():
+def sweep_session_trash(root: Path | None = None):
     try:
-        cfg, config_dir = load_config()
-        root = Path(get_sessions_dir(cfg, config_dir))
+        if root is None:
+            root = Path(get_sessions_dir(*load_config()))
         now = time.time()
         with lifecycle_gate:
             if root.is_dir() and has_due_trash(root, now):
@@ -275,7 +279,7 @@ def sweep_session_trash():
 async def trash_worker():
     while True:
         await asyncio.sleep(1)
-        sweep_session_trash()
+        await maintain_sessions()
 
 
 def _add_activity_observer(args: list[str], env: dict[str, str], session_path: str):
@@ -556,11 +560,138 @@ def session_layout_root() -> Path:
     return root
 
 
+class Destination(
+    BaseModel, extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True
+):
+    agent: str = Field(min_length=1)
+    notification_keys: list[str] = Field(default_factory=list, repr=False)
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    notification_prefix: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("notification_prefix", "instruction"),
+        max_length=4096,
+        pattern=r"^[^!\s/]",  # A notification must not become a chat command.
+    )
+
+
+def destinations(cfg: dict) -> dict[str, Destination]:
+    entries = cfg.get("session_by_name", {})
+    if not isinstance(entries, dict):
+        raise ValueError("Expected a session_by_name mapping")
+    result = {}
+    for name, entry in entries.items():
+        if not isinstance(name, str) or not DESTINATION_NAME.fullmatch(name):
+            raise ValueError("Invalid session destination name")
+        target = Destination.model_validate(entry)
+        if target.agent not in cfg.get("agent_by_alias", {}):
+            raise ValueError(f"Unknown agent for #{name}")
+        result[name] = target
+    return result
+
+
+async def maintain_sessions():
+    try:
+        cfg, config_dir = load_config()
+        root = Path(get_sessions_dir(cfg, config_dir))
+        sweep_session_trash(root)
+        targets = destinations(cfg)
+        if not targets:
+            return
+        bindings = session_bindings(root)
+    except (OSError, ValueError):
+        logger.error("Cannot read named sessions; leaving existing sessions untouched.")
+        return
+    for name, target in targets.items():
+        if name in bindings and os.path.lexists(root / bindings[name]):
+            continue  # Includes Undo, busy sessions and partially completed deletions.
+        try:
+            await create_conversation(cfg, config_dir, target.agent, name=name)
+        except (HTTPException, ExecutionUncertain, OSError, ValueError):
+            logger.exception("Could not provision named session %s", name)
+
+
+def destination_id(root: Path, name: str) -> str:
+    sid = session_bindings(root).get(name)
+    if not sid or not (root / sid).is_dir() or (root / sid).is_symlink():
+        raise HTTPException(503, "Session destination not ready.")
+    if trash_deadline(root, sid) is not None:
+        raise HTTPException(409, "Session destination is in trash.")
+    return sid
+
+
+@app.get("/named-sessions/{name}")
+async def resolve_destination(name: str):
+    cfg, config_dir = load_config()
+    root = Path(get_sessions_dir(cfg, config_dir))
+    try:
+        with lifecycle_gate:
+            if name not in destinations(cfg):
+                raise HTTPException(404, "Unknown session destination.")
+            sid = destination_id(root, name)
+            return JSONResponse(
+                {"name": name, "session_id": sid}, headers={"Cache-Control": "no-store"}
+            )
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "Session destination unavailable.") from exc
+
+
+@app.post("/named-sessions/{name}/notify", status_code=202)
+async def notify_destination(name: str, request: Request):
+    if request.scope["scheme"] != "https":
+        raise HTTPException(403, "HTTPS required.")
+    headers = request.headers.getlist("authorization")
+    scheme, _, token = headers[0].partition(" ") if len(headers) == 1 else ("", "", "")
+    try:
+        cfg, config_dir = load_config()
+        target = destinations(cfg).get(name)
+    except (OSError, ValueError):
+        target = None
+    if not (
+        scheme.lower() == "bearer"
+        and target
+        and channel_notifications.authorized(target.notification_keys, token)
+    ):
+        raise HTTPException(
+            401, "Invalid notification key.", headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    try:
+        # Bind before reading the upload. A reset must not forward an in-flight
+        # notification to the replacement, even if it has the same key.
+        root = Path(get_sessions_dir(cfg, config_dir))
+        sid = destination_id(root, name)
+        message = await channel_notifications.read_message(request)
+        if target.notification_prefix:
+            message = f"{target.notification_prefix}\n\n{message}"
+        with lifecycle_gate:
+            if (
+                load_config() != (cfg, config_dir)
+                or sid != destination_id(root, name)
+                or session_is_busy(root, sid)
+            ):
+                raise HTTPException(409, "Channel unavailable.")
+            admit_operation(sid, uuid.uuid4().hex, message)
+    except (OSError, ValueError):
+        raise HTTPException(
+            503, "Admission unconfirmed. Do not resend automatically."
+        ) from None
+    return {"accepted": True}
+
+
+def sidebar_details(root: Path) -> list[dict]:
+    try:
+        targets = destinations(load_config()[0])
+    except ValueError:
+        # A bad destination must not disable the ordinary conversation sidebar.
+        targets = {}
+    return list_session_details(root, {k: v.title or k for k, v in targets.items()})
+
+
 @app.get("/session-sidebar")
 async def session_sidebar():
     try:
         return {
-            "sessions": list_session_details(session_layout_root()),
+            "sessions": sidebar_details(session_layout_root()),
             "server_time": time.time(),
         }
     except (OSError, ValueError) as exc:
@@ -599,7 +730,7 @@ async def trash_session(session_id: str):
             root = session_layout_root()
             queue_session_trash(root, session_id)
             disarm_session(root, session_id)
-            return {"sessions": list_session_details(root), "server_time": time.time()}
+            return {"sessions": sidebar_details(root), "server_time": time.time()}
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Session no longer exists") from exc
     except (OSError, ValueError) as exc:
@@ -616,7 +747,7 @@ async def undo_session_trash(session_id: str):
         with lifecycle_gate:
             root = session_layout_root()
             restore_session(root, session_id)
-            return {"sessions": list_session_details(root), "server_time": time.time()}
+            return {"sessions": sidebar_details(root), "server_time": time.time()}
     except TrashExpired as exc:
         raise HTTPException(status_code=410, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -660,6 +791,13 @@ async def update_session_order(request: SessionOrderRequest):
 @app.post("/sessions")
 async def create_session(agent: str | None = None):
     cfg, config_dir = load_config()
+    sid = await create_conversation(cfg, config_dir, agent)
+    return {"status": "created", "session_id": sid}
+
+
+async def create_conversation(
+    cfg: dict, config_dir: str, agent: str | None, *, name: str | None = None
+) -> str:
     sessions_dir = get_sessions_dir(cfg, config_dir)
     session_id = f"session_{uuid.uuid4().hex[:8]}"
     safe_id = sanitize_session_id(session_id)
@@ -703,14 +841,18 @@ async def create_session(agent: str | None = None):
             await output.write(model)
 
         with lifecycle_gate:
+            reserved = session_bindings(root).values()
             while (
-                os.path.lexists(root / safe_id)
+                safe_id in reserved
+                or os.path.lexists(root / safe_id)
                 or trash_deadline(root, safe_id) is not None
             ):
                 safe_id = f"session_{uuid.uuid4().hex[:8]}"
             with session_admission(root, safe_id):
+                if name is not None:
+                    return publish_named_session(root, name, safe_id, staging)
                 os.rename(staging, root / safe_id)
-        return {"status": "created", "session_id": safe_id}
+        return safe_id
 
 
 @app.delete("/sessions/{session_id}")
@@ -2127,10 +2269,12 @@ async def post_peer_message(
         raise HTTPException(400, "Cannot message your own session")
     with lifecycle_gate:
         sessions = {
-            s["id"]: s for s in list_session_details(owner.root) if "delete_at" not in s
+            s["id"]: s for s in sidebar_details(owner.root) if "delete_at" not in s
         }
         if sender not in sessions or session_id not in sessions:
             raise HTTPException(409, "Session unavailable")
+        if message.channel and sessions[session_id].get("name") != message.channel:
+            raise HTTPException(409, "Channel changed; message not accepted")
         try:
             _, created = admit_operation(
                 session_id,

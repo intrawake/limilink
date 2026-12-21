@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import time
 import threading
@@ -20,6 +21,7 @@ from session_lease import SessionLeaseBusy, session_lease
 _layout_lock = threading.Lock()
 _LAYOUT_FILE = ".session-layout.json"
 SESSION_STAGING_PREFIX = ".initializing-"
+DESTINATION_NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 logger = logging.getLogger(__name__)
 
 
@@ -39,7 +41,7 @@ def _read(root: Path) -> dict:
     try:
         data = json.loads((root / _LAYOUT_FILE).read_text())
     except FileNotFoundError:
-        return {"titles": {}, "order": [], "trash_deadlines": {}}
+        return {"titles": {}, "order": [], "trash_deadlines": {}, "names": {}}
     if (
         not isinstance(data, dict)
         or not isinstance(data.get("titles"), dict)
@@ -51,6 +53,18 @@ def _read(root: Path) -> dict:
         or any(not isinstance(value, str) for value in data["order"])
     ):
         raise ValueError("Invalid session layout metadata")
+    names = data.setdefault("names", {})
+    if (
+        not isinstance(names, dict)
+        or any(
+            not DESTINATION_NAME.fullmatch(name)
+            or not isinstance(sid, str)
+            or not re.fullmatch(r"session_[0-9a-f]{8}", sid)
+            for name, sid in names.items()
+        )
+        or len(set(names.values())) != len(names)
+    ):
+        raise ValueError("Invalid session name bindings")
     deadlines = data.setdefault("trash_deadlines", {})
     if not isinstance(deadlines, dict) or any(
         not isinstance(key, str)
@@ -67,6 +81,7 @@ def _prune(data: dict, live: list[str]) -> dict:
     return {
         "titles": {key: value for key, value in data["titles"].items() if key in live},
         "order": list(dict.fromkeys(key for key in data["order"] if key in live)),
+        "names": {name: sid for name, sid in data["names"].items() if sid in live},
         # Retain deadlines for deleted IDs as tombstones against stale send/notify.
         "trash_deadlines": data["trash_deadlines"],
     }
@@ -83,10 +98,33 @@ def _write(root: Path, data: dict):
         temporary.unlink(missing_ok=True)
 
 
-def list_session_details(root: Path) -> list[dict]:
+def session_bindings(root: Path) -> dict[str, str]:
+    with _layout_lock:
+        return _read(root)["names"]
+
+
+def publish_named_session(root: Path, name: str, sid: str, staging: str) -> str:
+    """Caller holds lifecycle admission. Never publish an unbound conversation."""
+    with _layout_lock:
+        data = _read(root)
+        previous = data["names"].get(name)
+        if previous and os.path.lexists(root / previous):
+            return previous
+        # Interrupted before rename? A missing target isn't live; allocate anew.
+        data["names"][name] = sid
+        _write(root, data)
+        os.rename(staging, root / sid)
+        return sid
+
+
+def list_session_details(
+    root: Path, titles_by_name: dict[str, str] | None = None
+) -> list[dict]:
     with _layout_lock:
         live = _session_ids(root)
         data = _prune(_read(root), live)
+        defaults = titles_by_name or {}
+        names = {sid: name for name, sid in data["names"].items() if name in defaults}
         order = data["order"] + [key for key in live if key not in data["order"]]
         active = [key for key in order if key not in data["trash_deadlines"]]
         trashed = sorted(
@@ -96,7 +134,10 @@ def list_session_details(root: Path) -> list[dict]:
         return [
             {
                 "id": key,
-                "title": data["titles"].get(key, key),
+                "title": data["titles"].get(
+                    key, defaults[names[key]] if key in names else key
+                ),
+                **({"name": names[key]} if key in names else {}),
                 **(
                     {"delete_at": data["trash_deadlines"][key]}
                     if key in trashed
