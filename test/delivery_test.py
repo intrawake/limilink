@@ -706,6 +706,67 @@ async def test_notify_raw_delivery_skips_busy_reasoning_and_uses_owner_when_idle
 
 
 @pytest.mark.asyncio
+async def test_discord_dm_follows_user_mapping_across_reset(harness, monkeypatch):
+    from functools import partial
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    import demo.discord_bot as bot
+    import sxpb
+
+    root, cfg, client, event, release = harness
+    cfg.update(sxpb.loads('(discord (session_by_user_id () ("42" inbox)))'))
+    cfg["session_by_name"] = {"inbox": {"agent": "old"}}
+    monkeypatch.setattr(bot, "cfg", cfg)
+    monkeypatch.setattr(bot, "sessions_dir", str(root))
+    monkeypatch.setattr(bot, "channel_sessions", {})
+    monkeypatch.setattr(
+        bot.httpx,
+        "AsyncClient",
+        partial(bot.httpx.AsyncClient, transport=bot.httpx.ASGITransport(app=main.app)),
+    )
+    channel = MagicMock(spec=bot.discord.DMChannel)
+    channel.send = AsyncMock()
+    message = SimpleNamespace(
+        author=SimpleNamespace(id=41, bot=False), channel=channel, id=1, content="!new"
+    )
+    await bot.on_message(message)
+    channel.typing.assert_not_called()
+    channel.send.assert_not_awaited()
+
+    await main.maintain_sessions()
+    message.author.id = 42
+    sid = main.destination_id(root, "inbox")
+    private = root / sid / "outbox" / "private.txt"
+    private.write_text("not a DM attachment")
+    task = asyncio.create_task(bot.on_message(message))
+    started = await event()
+    writer = main.get_delivery_owner().lane(sid).task
+    assert writer is not None
+    release(started)
+    await task
+    assert started["session"] == sid
+    assert started["message"] == 'Discord DM from user 42: "!new"'
+    channel.send.assert_awaited_once_with("reply: " + started["message"])
+    assert private.exists() and not bot.channel_sessions
+
+    await writer  # A reply can arrive while Pi still holds the session lease.
+    assert (await client.delete(f"/sessions/{sid}")).is_success
+    message.id = 2
+    await bot.on_message(message)
+    channel.send.assert_awaited_with("I couldn’t confirm a reply from Limilink.")
+    assert not (root / sid).exists()
+    await main.maintain_sessions()
+    message.id, message.content = 3, "Hello again"
+    task = asyncio.create_task(bot.on_message(message))
+    fresh = await event()
+    release(fresh)
+    await task
+    assert fresh["session"] == main.destination_id(root, "inbox") != sid
+    channel.send.assert_awaited_with("reply: " + fresh["message"])
+
+
+@pytest.mark.asyncio
 async def test_discord_legacy_adapter_cannot_bypass_session_owner(harness, monkeypatch):
     from contextlib import asynccontextmanager
     from types import SimpleNamespace

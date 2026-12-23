@@ -39,6 +39,16 @@ class TestDiscordBot(unittest.TestCase):
         os.chdir(self.old_cwd)
         shutil.rmtree(self.test_dir)
 
+    def test_bot_token_precedence(self):
+        config = {"discord_bot_token": "legacy"}
+        with patch.dict(os.environ):
+            os.environ.pop("DISCORD_BOT_TOKEN", None)
+            self.assertEqual(bot.bot_token(config), "legacy")
+            config["discord"] = {"bot_token": "nested"}
+            self.assertEqual(bot.bot_token(config), "nested")
+            os.environ["DISCORD_BOT_TOKEN"] = "override"
+            self.assertEqual(bot.bot_token(config), "override")
+
     @patch("demo.discord_bot.send_limilink_reply", new_callable=AsyncMock)
     @patch("demo.discord_bot.httpx.AsyncClient")
     def test_channel_keyboard_spaces(self, client, send_reply):

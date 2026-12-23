@@ -40,3 +40,20 @@ After Reset, the old session ID cannot deliver to the replacement.
 
 The key protects only this POST.
 At the TLS gateway, grant the sender access to this method and path only, not the rest of Limilink.
+
+## Discord DMs
+
+Map a quoted Discord user ID to a dedicated channel in `config.sxpb`:
+
+```sxpb
+(discord
+ (bot_token "replace-with-bot-token")
+ (session_by_user_id ()
+  ("123456789012345678" inbox)
+ )
+)
+```
+
+The bot ignores DMs from unlisted users.
+Choose the channel and agent carefully: replies can draw on the entire conversation.
+`DISCORD_BOT_TOKEN` overrides the configured token.

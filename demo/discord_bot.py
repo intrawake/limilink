@@ -18,10 +18,20 @@ import otel_setup
 from delivery import command_text
 from main import get_sessions_dir, load_config
 from runtime_paths import assert_state_ready
+from session_layout import DESTINATION_NAME
 
 logger = logging.getLogger(__name__)
 
-TOKEN = os.environ.get("DISCORD_BOT_TOKEN")
+
+def bot_token(config: dict) -> str | None:
+    override = os.environ.get("DISCORD_BOT_TOKEN")
+    if override is not None:
+        return override
+    settings = config.get("discord", {})
+    if not isinstance(settings, dict):
+        return None
+    token = settings.get("bot_token", config.get("discord_bot_token"))
+    return token if isinstance(token, str) else None
 
 
 def parse_reconnect_watchdog_seconds(value: str) -> float:
@@ -53,11 +63,8 @@ if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
     except ImportError:
         pass
 
-port = 8000
-if cfg:
-    port = int(cfg.get("port", port))
-    if TOKEN is None and "discord_bot_token" in cfg:
-        TOKEN = str(cfg["discord_bot_token"])
+port = int(cfg.get("port", 8000))
+TOKEN = bot_token(cfg)
 
 sessions_dir = get_sessions_dir(cfg, config_dir)
 assert_state_ready(sessions_dir)
@@ -227,10 +234,52 @@ async def on_ready():
         poll_notifyme.start()
 
 
+async def handle_dm(message):
+    settings = cfg.get("discord")
+    users = settings.get("session_by_user_id") if isinstance(settings, dict) else None
+    name = users.get(str(message.author.id)) if isinstance(users, dict) else None
+    if not isinstance(name, str) or not DESTINATION_NAME.fullmatch(name):
+        return
+    if message.author.bot or not message.content.strip():
+        return
+
+    async with message.channel.typing():
+        async with httpx.AsyncClient(timeout=None) as http_client:
+            try:
+                lookup = await http_client.get(
+                    f"http://localhost:{port}/named-sessions/{name}", timeout=5
+                )
+                lookup.raise_for_status()
+                # A request ID selects strict admission: never recreate a reset session.
+                payload = {
+                    "session_id": lookup.json()["session_id"],
+                    "request_id": f"{message.id:032x}",
+                    "interactive": True,
+                    "message": f"Discord DM from user {message.author.id}: "
+                    + json.dumps(message.content, ensure_ascii=False),
+                }
+                response = await http_client.post(LIMILINK_URL, json=payload)
+                response.raise_for_status()
+                reply = response.json()["reply"]
+            except (httpx.HTTPError, KeyError, ValueError, TypeError):
+                await message.channel.send("I couldn’t confirm a reply from Limilink.")
+                return
+
+        # Named sessions can also receive private web messages and files.
+        # Never poll them or forward their shared outbox to a DM.
+        for start in range(0, len(reply), 2000):
+            await message.channel.send(reply[start : start + 2000])
+
+
 async def on_message(message):
     if message.author == client.user:
         return
-    if not message.channel.name.startswith("limilink"):
+    if isinstance(message.channel, discord.DMChannel):
+        await handle_dm(message)
+        return
+    if isinstance(message.channel, discord.GroupChannel):
+        return
+    if not getattr(message.channel, "name", "").startswith("limilink"):
         return
 
     channel_id_str = str(message.channel.id)
@@ -347,10 +396,8 @@ async def run_bot(token: str):
 
 
 if __name__ == "__main__":
-    if TOKEN is None:
-        logger.error(
-            "Error: DISCORD_BOT_TOKEN environment variable or discord_bot_token in config.sxpb not set."
-        )
+    if not TOKEN:
+        logger.error("Set discord.bot_token in config.sxpb or DISCORD_BOT_TOKEN.")
         sys.exit(1)
     discord.utils.setup_logging()
-    asyncio.run(run_bot(str(TOKEN)))
+    asyncio.run(run_bot(TOKEN))
