@@ -37,6 +37,8 @@ class LiveChat:
         self.steers: list[dict] = []
         self.assistant: dict | None = None
         self.steering_pending = False
+        self.retained = False
+        self.running = False
         self.closing = False
         self.failure: Exception | None = None
 
@@ -56,10 +58,10 @@ class LiveChat:
 
     def offer(self):
         if (
-            self.primary is None
-            or self.pending is not None
+            self.pending
             or self.closing
-            or self.failure is not None
+            or self.failure
+            or not (self.running or self.retained)
         ):
             return
         try:
@@ -71,7 +73,7 @@ class LiveChat:
             self.process.stdin.close()
 
     def close_if_idle(self):
-        if self.primary is None and self.pending is None and not self.closing:
+        if not (self.running or self.retained or self.pending or self.closing):
             self.closing = True
             self.process.stdin.close()
 
@@ -91,9 +93,11 @@ class LiveChat:
             if disposition == "started" and self.primary is None:
                 record["user_only"] = False
                 self.primary = record
+                self.running = True
                 self.assistant = None
                 self.entered(record)
-            elif disposition == "queued" and self.primary is not None:
+            elif disposition == "queued" and (self.running or self.retained):
+                self.running = True
                 self.steers.append(record)
                 self.entered(record)
             elif disposition == "handled":
@@ -110,10 +114,18 @@ class LiveChat:
             self.response(event)
         elif kind == "queue_update":
             self.steering_pending = bool(event.get("steering"))
-        elif self.primary is not None:
-            if kind == "agent_start":
-                self.assistant = None
-            elif kind == "message_end":
+        elif (
+            kind == "extension_ui_request"
+            and event.get("method") == "setStatus"
+            and event.get("statusKey") == "limilink.background"
+        ):
+            self.retained = event.get("statusText") == "active"
+            self.close_if_idle()
+        elif kind == "agent_start" and (self.running or self.retained):
+            self.assistant = None
+            self.running = True
+        elif self.running:
+            if kind == "message_end":
                 message = event.get("message", {})
                 if message.get("role") == "assistant":
                     self.assistant = message
@@ -153,6 +165,7 @@ class LiveChat:
                     self.primary, self.steers, reply, error, self.steering_pending
                 )
                 self.primary = None
+                self.running = False
                 self.steers = []
                 self.close_if_idle()
 

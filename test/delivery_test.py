@@ -69,7 +69,18 @@ for index, line in enumerate(sys.stdin):
         sys.exit(1 if message == "fail" else 0)
     emit(type="message_end",message=dict(role="assistant",stopReason="stop",
                                          content=[dict(type="text",text="reply: "+message)]))
+    if message == "delegate":
+        emit(type="extension_ui_request", method="setStatus",
+             statusKey="limilink.background", statusText="active")
     emit(type="agent_settled",aborted=False)
+    if message == "while waiting":
+        emit(type="agent_start")
+        steer = json.loads(sys.stdin.readline())
+        ack(steer, "queued")
+        emit(type="message_end",message=dict(role="assistant",stopReason="stop",
+             content=[dict(type="text",text="result: "+steer["message"])]))
+        emit(type="extension_ui_request",method="setStatus",statusKey="limilink.background")
+        emit(type="agent_settled",aborted=False)
 """)
     agent.chmod(0o700)
     cfg = {
@@ -159,6 +170,41 @@ async def test_send_steers_after_an_early_reply_without_a_config_flag(harness):
         "reply: Use the second option",
     ]
     assert len((root / "x/starts").read_text().splitlines()) == 1
+
+
+@pytest.mark.asyncio
+async def test_background_wake_keeps_one_writer_but_not_the_original_send(harness):
+    root, _, client, event, release = harness
+    first = await submit(client, "delegate", 1)
+    start = await event()
+    release(start)
+    original = await terminal(client, first)
+    assert original["outcome"]["body"]["reply"] == "reply: delegate"
+
+    followup = await submit(client, "while waiting", 2)
+    second = await event()
+    assert second["pid"] == start["pid"]
+    release(second)
+    assert (await terminal(client, followup))["state"] == "succeeded"
+    steer = await submit(client, "briefly", 3)
+    assert (await terminal(client, steer))["state"] == "succeeded"
+    assert await terminal(client, first) == original
+
+    # A queued command can proceed once the last background reply is published.
+    compact = await submit(client, "!compact", 4)
+    next_process = await event()
+    assert next_process["pid"] != start["pid"]
+    release(next_process)
+    assert (await terminal(client, compact))["state"] == "succeeded"
+    history = json.loads((root / "x/chat_history.json").read_text())
+    assert [item["content"] for item in history[:6]] == [
+        "delegate",
+        "reply: delegate",
+        "while waiting",
+        "reply: while waiting",
+        "briefly",
+        "result: briefly",
+    ]
 
 
 @pytest.mark.asyncio

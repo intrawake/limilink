@@ -15,7 +15,8 @@ import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai';
 
-const gates = createInterface({input: createReadStream(null, {fd: Number(process.env.GATE_FD)})})[Symbol.asyncIterator]();
+const gates = process.env.PI_SUBAGENT_CHILD !== '1' &&
+    createInterface({input: createReadStream(null, {fd: Number(process.env.GATE_FD)})})[Symbol.asyncIterator]();
 export default function(pi) {
     pi.registerTool({
         name: 'early_reply', label: 'Early reply', description: 'Send a public update',
@@ -28,27 +29,33 @@ export default function(pi) {
     });
     let runs = 0;
     pi.on('agent_settled', async () => {
-        if (++runs !== 1) return;
+        if (!gates || ++runs !== 1) return;
         pi.appendEntry('fixture.settling', {});
         if ((await gates.next()).value !== 'release settlement') throw Error('Wrong settlement gate');
     });
     const text = (value, phase) => ({type: 'text', text: value, phase});
     pi.registerProvider('fixture', {
         api: 'offline', apiKey: 'fixture-only', baseUrl: 'http://127.0.0.1:1',
-        models: [{id:'chat', name:'chat', reasoning:false, input:['text'], contextWindow:8192,
-                  maxTokens:1024, cost:{input:0, output:0, cacheRead:0, cacheWrite:0}}],
+        models: ['chat','worker'].map(id => ({id, name:id, reasoning:false, input:['text'], contextWindow:32768,
+                  maxTokens:1024, cost:{input:0, output:0, cacheRead:0, cacheWrite:0}})),
         streamSimple(model, context) {
             const stream = createAssistantMessageEventStream();
             const user = context.messages.findLast(m => m.role === 'user');
             const input = typeof user.content === 'string' ? user.content : user.content.map(c => c.text).join('');
             const first = input === 'Start work';
             const done = input === 'Mark done' && context.messages.at(-1).role === 'user';
-            const content = first ? [text('Commentary opener', 'commentary'), {
+            const launch = input === 'Delegate' && context.messages.at(-1).role === 'user';
+            const content = launch ? [{
+                type:'toolCall', id:'delegate_1', name:'subagent',
+                arguments:{async:true, tasks:[
+                    {agent:'offline',task:'First'}, {agent:'offline',task:'Second'},
+                ]},
+            }] : first ? [text('Commentary opener', 'commentary'), {
                 type:'toolCall', id:'early_1', name:'early_reply',
                 arguments:{text:'I found four candidates.'},
             }] : done ? [{type:'toolCall', id:'finish_1', name:'wake', arguments:{action:'done'}}]
-                : [text('I received: ' + input, 'final_answer')];
-            const stopReason = first || done ? 'toolUse' : 'stop';
+                : [text(model.id === 'worker' ? 'finished ' + input.split(' ').at(-1) : 'I received: ' + input, 'final_answer')];
+            const stopReason = launch || first || done ? 'toolUse' : 'stop';
             const message = {role:'assistant', api:model.api, provider:model.provider,
                 model:model.id, timestamp:Date.now(), content, stopReason,
                 usage:{input:1, output:1, cacheRead:0, cacheWrite:0, totalTokens:2,
@@ -68,6 +75,13 @@ export default function(pi) {
 async def probe(root, cli):
     extension = root / "fixture.mjs"
     extension.write_text(SCRIPT)
+    agents = root / "agent/agents"
+    agents.mkdir(parents=True)
+    (agents / "offline.md").write_text(
+        "---\nname: offline\ndescription: Local test\nmodel: fixture/worker\n"
+        f"extensions: []\nsubagentOnlyExtensions: {extension}\n---\nScripted fixture.\n"
+    )
+    subagents = Path(os.environ["PI_PROOF_NPM_ROOT"]) / "pi-subagents/index.js"
     guard = root / "network-guard.mjs"
     attempts = root / "network-attempts"
     guard.write_text(
@@ -86,7 +100,11 @@ async def probe(root, cli):
                 "--no-extensions",
                 "--no-skills",
                 "--tools",
-                "early_reply,wake",
+                "early_reply,wake,subagent",
+                "--extension",
+                str(subagents),
+                "--extension",
+                str(Path(__file__).resolve().parents[1] / "tool/session-liveness.mjs"),
                 "--extension",
                 str(extension),
                 "--extension",
@@ -149,7 +167,7 @@ async def probe(root, cli):
             return message["content"][0]
 
         try:
-            async with asyncio.timeout(20):
+            async with asyncio.timeout(60):
                 await send("initial", message="Start work")
                 await accepted("initial", "started")
                 early = await until("entry_appended")
@@ -204,6 +222,26 @@ async def probe(root, cli):
                 assert entry["data"] == {"action": "done"}
                 assert (await until("agent_settled"))["aborted"] is False
                 assert stopped_text()["text"] == "I received: Mark done"
+                await send("background", message="Delegate")
+                await accepted("background", "started")
+                await until("agent_settled")
+                key = "limilink.background"
+                assert any(
+                    e.get("statusKey") == key and e.get("statusText") == "active"
+                    for e in events
+                ), [
+                    e
+                    for e in events
+                    if e["type"] in {"tool_execution_end", "extension_ui_request"}
+                ]
+                await until("agent_start")
+                await until("agent_settled")
+                status = [
+                    e.get("statusText") for e in events if e.get("statusKey") == key
+                ]
+                assert status == ["active", None], status
+                for task in ("First", "Second"):
+                    assert "finished " + task in stopped_text()["text"], stopped_text()
                 os.close(write_fd)
                 write_fd = None
                 await child.communicate()
@@ -234,5 +272,5 @@ if __name__ == "__main__":
             )
         )
     print(
-        f"Pi {manifest['version']}: early reply, steering, settlement handoff and wake control passed; no network"
+        f"Pi {manifest['version']}: early reply, steering, settlement, wake control and async workflow passed; no network"
     )

@@ -1522,6 +1522,7 @@ async def _process_chat(
         _add_activity_observer(agent_args, env, session_path)
         extensions = Path(__file__).resolve().parents[1] / "tool"
         agent_args += ["--extension", str(extensions / "early-reply.mjs")]
+        agent_args += ["--extension", str(extensions / "session-liveness.mjs")]
         if attempt.alarm:
             agent_args += ["--extension", str(extensions / "wake.mjs")]
         cmd = [exepath, *agent_args, "--mode", "rpc"]
@@ -1558,9 +1559,7 @@ async def _process_chat(
                 lambda text: publish_live_text(
                     session_path, "bot", text, uuid.uuid4().hex
                 ),
-                lambda item, steers, reply, error, pending: finish_live_round(
-                    attempt.finish_live, item, steers, reply, error, pending
-                ),
+                partial(finish_live_round, session_path, attempt.finish_live),
                 wake_control=attempt.alarm.control if attempt.alarm else None,
                 bell_control=bell_control,
             )
@@ -1612,8 +1611,16 @@ def publish_live_text(path, role, text, request_id):
         projecting.reset(token)
 
 
-def finish_live_round(finish, primary, steers, reply, error, steering_pending):
-    if error is None:
+def finish_live_round(path, finish, primary, steers, reply, error, steering_pending):
+    if primary is None:
+        # A native completion wake has no user operation to resolve.
+        publish_live_text(
+            path,
+            "bot",
+            reply or "Background turn ended without a confirmed reply.",
+            uuid.uuid4().hex,
+        )
+    elif error is None:
         if reply is None:
             primary["user_only"] = True
         finish(

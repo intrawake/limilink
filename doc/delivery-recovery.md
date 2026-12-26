@@ -6,6 +6,13 @@ A lost service can leave an agent alive or leave tool effects whose outcome is u
 
 Normal Sends enter the active Pi run when possible. Earlier settings and compaction commands still run in order. Pi acknowledges that it accepted a steer; this is not a receipt from the model. If Pi stops or delivery is unconfirmed, the browser retains the text without replaying it. Explicit early replies appear in history without ending the active run.
 
+A Send can finish while a background workflow is still running.
+Limilink keeps the same Pi RPC process and execution fence while stock pi-subagents reports live work or an undelivered completion.
+Normal messages still reach Pi. Configuration and compaction wait their turn.
+A native completion can start another turn; its answer appears as a new bot message, without adding a user prompt or changing the previous Send receipt.
+This covers idle chat, not process crashes, explicit stops or service restarts.
+A stopped parent is not proof that detached child effects were cancelled. Check the work before retrying.
+
 ## Browser flow
 
 1. Open the paused conversation and choose **Review paused session**.
