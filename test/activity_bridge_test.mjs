@@ -473,6 +473,33 @@ test('native supervisor metadata yields only exactly correlated run-level reques
   h.emit('session_shutdown');
 });
 
+test('subagent_reply needs a successful result and an unambiguous request from this session', () => {
+  const h = harness();
+  const start = () => {
+    h.emit('session_start');
+    h.reply(asyncData(['one', 'two'].map(id => ({ id, kind: 'subagent', state: 'running' }))));
+  };
+  const ask = (runId, requestId) => h.emit('message_end', { message: {
+    role: 'custom', customType: 'subagent_supervisor_request', details: { runId, requestId, reason: 'need_decision' },
+  } });
+  const reply = (replyTo, isError = false) => h.emit('tool_result', {
+    toolName: 'subagent_reply', toolCallId: 'nested', isError, input: { replyTo, message: 'SECRET' },
+    details: { mode: 'management', results: [] },
+  });
+  const replies = () => h.snapshot().edges.filter(e => e.kind === 'reply');
+  start();
+  ask('one', 'ambiguous'); ask('two', 'ambiguous'); ask('two', 'SECRET-id');
+  reply('ambiguous'); reply('unknown'); reply(undefined); reply('SECRET-id', true);
+  assert.equal(replies().length, 0);
+  reply('SECRET-id'); reply('SECRET-id');
+  assert.equal(replies().length, 1);
+  assert.equal(replies()[0].target, h.snapshot().edges.filter(e => e.kind === 'message').at(-1).source);
+  assert.ok(!JSON.stringify(h.snapshot()).includes('SECRET'));
+  start(); reply('SECRET-id');
+  assert.equal(replies().length, 0);
+  h.emit('session_shutdown');
+});
+
 test('supervisor mapping omits unobserved, step-only, foreign-channel and failed-reply observations; history is bounded', () => {
   const h = harness(); h.emit('session_start');
   const message = (runId, requestId, customType = 'subagent_supervisor_request') => ({ message: { role: 'custom', customType,

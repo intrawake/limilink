@@ -145,10 +145,18 @@ export function installActivityBridge(pi, options = {}) {
   };
   // Native supervisor metadata is correlated only with observed top-level run IDs.
   // Workflow step IDs and fleet keys are NOT run IDs; absent matches are omitted.
+  // Since 0.91 subagent_reply returns no run ID. Keep only the request-to-run
+  // correlation, never the request body or the reply text.
+  const requests = new Map();
   const communication = (kind, requestId, runId, reason) => {
     if (!key(requestId) || !key(runId)) return;
     const nodeId = idFor('async', 'parent', runId);
     if (!graph.nodes.some(node => node.id === nodeId && node.parentId === 'parent')) return;
+    if (kind === 'message' && reason !== 'progress_update') {
+      if (!requests.has(requestId)) requests.set(requestId, runId);
+      else if (requests.get(requestId) !== runId) requests.set(requestId, null);
+      if (requests.size > LIMIT.events) requests.delete(requests.keys().next().value);
+    }
     const id = idFor('communication', kind, requestId, runId);
     if (communications.some(edge => edge.id === id)) return;
     const label = kind === 'reply' ? 'Supervisor reply' : reason === 'progress_update' ? 'Supervisor update' : 'Supervisor request';
@@ -288,7 +296,7 @@ export function installActivityBridge(pi, options = {}) {
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(sessionId)) return;
     active = true;
     state = ctx.isIdle() ? 'idle' : 'working';
-    tools.clear(); events.length = 0; communications.length = 0; graph = { nodes: [], edges: [], eligibleRoots: new Set() };
+    tools.clear(); requests.clear(); events.length = 0; communications.length = 0; graph = { nodes: [], edges: [], eligibleRoots: new Set() };
     subagentsAvailable = false; invalidContext = false;
     packageSession = ctx.sessionManager.getSessionFile() ?? sessionId;
     const ownerGeneration = generation;
@@ -328,6 +336,12 @@ export function installActivityBridge(pi, options = {}) {
   });
   on('tool_execution_update', event => {
     try { tracking?.tool?.(event, true); } catch { /* optional metadata */ }
+    publish();
+  });
+  on('tool_result', event => {
+    if (event.toolName !== 'subagent_reply' || event.isError !== false) return;
+    const id = event.input?.replyTo;
+    communication('reply', id, requests.get(id));
     publish();
   });
   on('tool_execution_end', (event) => {
