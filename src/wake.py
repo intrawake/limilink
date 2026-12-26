@@ -7,7 +7,6 @@ import re
 
 
 IDLE_SECONDS = 120
-MAX_WAKES = 4
 MAX_SNOOZE_SECONDS = 7200
 USAGE = (
     "Use !wake [from <time>] until <time> [task], !wake snooze <seconds>, "
@@ -41,7 +40,8 @@ class Alarm:
         self.starts = starts
         self.deadline = deadline
         self.not_before = 0.0
-        self.remaining = MAX_WAKES
+        self.wake_count = 0
+        self.done = False
         self.timer: asyncio.TimerHandle | None = None
 
     def unschedule(self):
@@ -55,7 +55,7 @@ class Alarm:
             return
         seconds = data.get("seconds")
         if data.get("action") == "done":
-            self.remaining = 0
+            self.done = True
         elif (
             data.get("action") == "snooze"
             and type(seconds) is int
@@ -80,13 +80,12 @@ class Alarm:
 
     def eligible(self, now):
         opened, deadline = self.bounds(now)
-        return opened <= now < deadline
+        return not self.done and opened <= now < deadline
 
     def reminder(self):
-        number = MAX_WAKES - self.remaining + 1
         task = f"\nTask: {self.task}" if self.task else ""
         return (
-            f"[Automatic wake {number}/{MAX_WAKES}] Check current progress, "
+            f"[Automatic wake {self.wake_count + 1}] Check current progress, "
             "including any work still running. Continue only the agreed task, within "
             "existing permissions and limits. Do not repeat completed work. Snooze "
             "while waiting, or disarm when finished, blocked on approval, or there's "
@@ -106,7 +105,7 @@ class Alarm:
         else:
             next_wake = f"Wake after {IDLE_SECONDS}s idle, within the window."
         label = f"Wake alarm: {self.task}" if self.task else "Wake alarm: armed"
-        return f"{label}\n{window} · {self.remaining} wakes remaining. {next_wake}"
+        return f"{label}\n{window} · {next_wake}"
 
 
 def command(lane, message, now):
@@ -140,6 +139,6 @@ def command(lane, message, now):
             return "The start must be before the deadline."
         lane.disarm_alarm()
         lane.alarm = Alarm(task, starts, deadline)
-    if lane.alarm and (lane.alarm.deadline <= wall or not lane.alarm.remaining):
+    if lane.alarm and (lane.alarm.deadline <= wall or lane.alarm.done):
         lane.disarm_alarm()
     return lane.alarm.status(now) if lane.alarm else "Wake alarm: off."

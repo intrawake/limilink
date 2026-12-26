@@ -29,9 +29,7 @@ async def worker(lane):
         await asyncio.shield(lane.task)
 
 
-async def test_automatic_turns_wait_for_clean_idle_and_stop_at_budget(
-    harness, monkeypatch
-):
+async def test_automatic_turns_wait_for_idle_and_stop_at_deadline(harness, monkeypatch):
     root, _, client, event, release = harness
     await submit(client, "write the report", 1)
     held = await event()
@@ -47,17 +45,22 @@ async def test_automatic_turns_wait_for_clean_idle_and_stop_at_budget(
     assert followup["message"] == "my followup"
     assert lane.alarm.timer is None
     release(followup)
-    for number in range(1, 5):
+    for number in range(1, 6):
         wake = await event()
         assert wake["session"] == "x" and wake["model"] == "revised"
-        assert wake["message"].startswith(f"[Automatic wake {number}/4]")
+        assert wake["message"].startswith(f"[Automatic wake {number}]")
         assert wake["message"].endswith("Task: Check the local report")
         assert lane.alarm.timer is None
+        if number == 5:
+            # Expiry prevents another turn without interrupting this one.
+            monkeypatch.setattr(
+                wake_alarm, "wall_now", lambda: datetime.fromisoformat(END)
+            )
         release(wake)
     await worker(lane)
     assert lane.alarm is None
     records = (await client.get("/sessions/x/operations")).json()["operations"]
-    assert len(records) == 8 and all(op["state"] == "succeeded" for op in records)
+    assert len(records) == 9 and all(op["state"] == "succeeded" for op in records)
     history = json.loads((root / "x/chat_history.json").read_text())
     # Immediate controls can precede an older prompt's RPC acknowledgement.
     # Every admitted message still appears under its own ID, exactly once.
@@ -97,7 +100,9 @@ async def test_status_snooze_off_replay_and_no_resume_after_restart(harness):
     assert lane.alarm is not None
     deadline = lane.alarm.deadline
     status = await submit(client, "!wake", 2)
-    assert "4 wakes remaining" in status["outcome"]["body"]["reply"]
+    reply = status["outcome"]["body"]["reply"]
+    assert f"Until {END}" in reply and "Next wake in" in reply
+    assert "wakes remaining" not in reply
     assert lane.alarm.timer is original
     clock = asyncio.get_running_loop().time
     before = clock()
@@ -142,7 +147,7 @@ async def test_status_does_not_delay_a_due_wake(harness, monkeypatch):
     await submit(client, "!wake", 2)
     proceed.set()
     started = await event()
-    assert started["message"].startswith("[Automatic wake 1/4]")
+    assert started["message"].startswith("[Automatic wake 1]")
     await submit(client, "!wake off", 3)
     release(started)
     await worker(owner.lane("x"))
@@ -261,6 +266,6 @@ async def test_last_check_before_prompting_pi(harness, monkeypatch, interruption
         release(first)
     await worker(lane)
     if interruption == "human":
-        assert lane.alarm.remaining == 4 and lane.alarm.timer is not None
+        assert lane.alarm.wake_count == 0 and lane.alarm.timer is not None
     else:
         assert lane.alarm is None and not (root / "x/starts").exists()

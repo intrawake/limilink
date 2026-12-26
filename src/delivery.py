@@ -777,7 +777,7 @@ class DeliveryOwner:
             return
         now = self.loop.time()
         opened, deadline = alarm.bounds(now)
-        if now >= deadline or not alarm.remaining:
+        if now >= deadline or alarm.done:
             lane.disarm_alarm()
             return
         idle_after = now + wake_alarm.IDLE_SECONDS
@@ -866,7 +866,7 @@ class DeliveryOwner:
                         if isinstance(alarm, Bell):
                             lane.bells.cancel(alarm)
                         else:
-                            alarm.remaining -= 1
+                            alarm.wake_count += 1
                         return True
 
                     attempt.start_wake = start_wake

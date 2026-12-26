@@ -169,7 +169,7 @@ async def test_burst_waits_for_idle_and_cannot_rearm_itself(harness, monkeypatch
     release(followup)
     wake = await event()
     assert wake["message"].startswith("[Rendezqueue wake]") and wake["session"] == "x"
-    assert not lane.bells.slots and lane.alarm.remaining == 4
+    assert not lane.bells.slots and lane.alarm.wake_count == 0
     ring([b"1"])
     release(wake)
     await worker(lane)
