@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, openSync, closeSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { contextUsage, idFor, keyedIdFor, key, observedModel, name, safeCount, thinkingLevel, progressText, usageLabel, writeAtomicSnapshot } from './activity-metadata.mjs';
-import { createRoleBindings } from './activity-bindings.mjs';
+import { createRoleBindings, isLaunchTool } from './activity-bindings.mjs';
 
 export const CHILD_LIMIT = Object.freeze({ records: 12, bytes: 8192, tools: 64, instances: 128, heartbeatMs: 2000, staleMs: 10000 });
 export const slotName = slot => `slot-${String(slot).padStart(3, '0')}.json`;
@@ -44,7 +44,7 @@ export function installChildObserver(pi, config, options = {}) {
         revision, updatedAt: now(), state, omitted, records,
         ...(selectedModel ? { selectedModel } : {}), ...(responseModel ? { responseModel } : {}),
         ...(lastInput ? { lastInput } : {}), ...(context ? { context } : {}), ...(invalidated ? { invalidated } : {}),
-        ...(thinking ? { thinking } : {}), ...(progress ? { progress } : {}), ...bindings?.snapshot(),
+        ...(thinking ? { thinking } : {}), ...(progress ? { progress } : {}), ...bindings?.snapshot({ closing: state === 'closed' }),
         ...(tools.size ? { currentTool: [...tools.values()].at(-1).name } : {}) };
       while (records.length && (records.length > CHILD_LIMIT.records || Buffer.byteLength(JSON.stringify(snapshot)) > CHILD_LIMIT.bytes)) {
         records.shift(); omitted = increment(omitted); snapshot.omitted = omitted;
@@ -200,7 +200,7 @@ export function installChildObserver(pi, config, options = {}) {
     const invalidate = reason => { context = null; fresh = false; invalidated = reason; record('context', reason === 'compaction' ? 'Context compacted' : 'Selected model changed'); publish(); };
     on('tool_execution_update', event => { bindings.tool(event, true); publish(); });
     on('tool_result', event => {
-      if (event.toolName === 'subagent') { bindings.tool({toolName:event.toolName,result:{details:event.details}}); publish(); }
+      if (isLaunchTool(event.toolName)) { bindings.tool({toolName:event.toolName,result:{details:event.details}}); publish(); }
       if (event.toolName !== 'contact_supervisor' || event.isError || !key(event.toolCallId)
           || seenProgress.has(event.toolCallId) || event.input?.reason !== 'progress_update') return;
       const text = progressText(event.input.message);

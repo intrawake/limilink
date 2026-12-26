@@ -5,6 +5,7 @@ import { constants, openSync, closeSync, fstatSync, readSync, lstatSync, realpat
 import { isAbsolute, join } from 'node:path';
 import { key, name, idFor, keyedIdFor, safeCount } from './activity-metadata.mjs';
 
+export const isLaunchTool = name => ['subagent', 'subagent_workflow', 'subagent_resume'].includes(name);
 export const bindingId = value => typeof value === 'string' && /^binding:[0-9a-f]{32}$/.test(value);
 const safeFile = value => typeof value === 'string' && isAbsolute(value) && value.length <= 4096 && !/[\x00-\x1f\x7f]/.test(value);
 const safeOwned = info => info.uid === process.getuid() && (info.mode & 0o022) === 0;
@@ -82,7 +83,7 @@ export function createRoleBindings(config, options = {}) {
       if (owner(data?.sessionId)) admit(data.id, data.asyncDir);
     },
     tool(event, partial = false) {
-      if (event.toolName !== 'subagent') return;
+      if (!isLaunchTool(event.toolName)) return;
       const result = partial ? event.partialResult : event.result;
       const details = result?.details;
       if (!details || typeof details !== 'object') return;
@@ -97,9 +98,9 @@ export function createRoleBindings(config, options = {}) {
         if (child) bind(run, child, row.sessionFile, row.agent);
       }
     },
-    snapshot() {
-      // Reuse the owning observer's heartbeat. No recursive discovery or extra timers.
-      if (now() - lastRead >= 1000 || now() < lastRead) {
+    snapshot({ closing = false } = {}) {
+      // A nested run can start and finish between the final heartbeat and shutdown.
+      if (closing || now() - lastRead >= 1000 || now() < lastRead) {
         lastRead = now();
         for (const [runId, run] of runs) {
           if (run.conflict) continue;

@@ -35,7 +35,7 @@ if (!process.argv.includes('--isolated')) {
   writeFileSync(bootstrap, "export * as sdk from '@earendil-works/pi-coding-agent';export {registerRequiredChildExtensions} from 'pi-subagents/required-child-extensions';");
   const { sdk, registerRequiredChildExtensions } = await import(pathToFileURL(bootstrap).href);
   const require = createRequire(join(npmRoot, 'package.json'));
-  assert.equal(JSON.parse(readFileSync(join(npmRoot, 'pi-subagents', 'package.json'))).version, '0.88.0');
+  assert.equal(JSON.parse(readFileSync(join(npmRoot, 'pi-subagents', 'package.json'))).version, '0.91.0');
   writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ compaction: { enabled: false }, retry: { enabled: false } }));
   writeFileSync(join(agentDir, 'extensions', 'subagent', 'config.json'), JSON.stringify({ defaultSubagentContext: 'fresh', maxSubagentDepth: 2, completionBatch: { enabled: false } }));
   writeFileSync(join(root, 'private-read-fixture.txt'), 'PRIVATE_BODY_NEVER_IN_ACTIVITY');
@@ -54,7 +54,7 @@ export default function(pi){
    const stream=createAssistantMessageEventStream();
    const hasAssistant=context.messages.some(message=>message.role==='assistant');
    const calls=hasAssistant?[]:[{type:'toolCall',id:'scripted-outer',name:'proof_outer',arguments:{}}];
-   if(!hasAssistant&&model.id==='parent')calls.push({type:'toolCall',id:'scripted-delegate',name:'subagent',arguments:{agent:'observer-leaf',task:'Synthetic nested fixture',context:'fresh',async:true,acceptance:{level:'none',reason:'Scripted SDK fixture'}}});
+   if(!hasAssistant&&model.id==='parent')calls.push({type:'toolCall',id:'scripted-delegate',name:'subagent',arguments:{agent:'observer-leaf',task:'Synthetic nested fixture',context:'fresh',async:true,options:{acceptance:{level:'none',reason:'Scripted SDK fixture'}}}});
    const message={role:'assistant',api:model.api,provider:model.provider,model:model.id,timestamp:Date.now(),content:calls.length?calls:[{type:'text',text:'Synthetic fixture complete'}],stopReason:calls.length?'toolUse':'stop',usage:{input:12,output:7,cacheRead:18,cacheWrite:0,totalTokens:37,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
    queueMicrotask(()=>{stream.push({type:'start',partial:message});for(let i=0;i<calls.length;i++){stream.push({type:'toolcall_start',contentIndex:i,partial:message});stream.push({type:'toolcall_end',contentIndex:i,toolCall:calls[i],partial:message});}stream.push({type:'done',reason:message.stopReason,message});stream.end();});return stream;
   }});
@@ -149,7 +149,7 @@ export default function(pi){
       assert.equal(existsSync(join(root, 'network-attempts')), false);
     } finally { clearTimeout(cliTimeout); cli.kill('SIGTERM'); await exited; }
     const scriptedStreams = readFileSync(join(root, 'scripted-streams'), 'utf8').trim().split('\n').length;
-    console.log(JSON.stringify({ passed: true, stockVersion: '0.88.0', observerSessions: 5, realSDKToolRows: tools.length, nestedSession: true, actualCLIResolution: true, scriptedStreams, scriptedParentCompletionWakes: parentModelRuns, realModelProviderCalls: 0, networkAttempts: 0, scope: 'stock-SDK-with-local-scripted-responses', fixture: root }));
+    console.log(JSON.stringify({ passed: true, stockVersion: '0.91.0', observerSessions: 5, realSDKToolRows: tools.length, nestedSession: true, actualCLIResolution: true, scriptedStreams, scriptedParentCompletionWakes: parentModelRuns, realModelProviderCalls: 0, networkAttempts: 0, scope: 'stock-SDK-with-local-scripted-responses', fixture: root }));
   } finally {
     clearTimeout(deadline); await session.extensionRunner?.emit({ type: 'session_shutdown', reason: 'quit' }); session.dispose();
   }

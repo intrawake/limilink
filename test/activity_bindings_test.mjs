@@ -42,6 +42,15 @@ test('explicit foreground run/index and file evidence, never result position, na
     assert.deepEqual(restored.snapshot(),facts);
 });
 
+test('workflow and resume receipts bind roles, but status queries do not',t=>{
+    const f=fixture(t);
+    for(const toolName of ['subagent_workflow','subagent_resume','subagent_status']){
+        const receipt=f.result([{workflowKey:'step',agent:'staff',sessionFile:'/'+toolName}],toolName);
+        f.bindings.tool({...receipt,toolName},true);
+    }
+    assert.equal(f.bindings.snapshot().bindings.length,2);
+});
+
 test('contradictory stable tuple invalidates both targets; overflow fails closed',t=>{
     const f=fixture(t,{limit:3});
     f.bindings.tool(f.result([{index:0,agent:'staff',sessionFile:'/a'}]),true);

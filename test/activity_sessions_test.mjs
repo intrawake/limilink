@@ -145,6 +145,21 @@ test('a nested observer binds its delegated child, never itself or a header ance
   assert.ok(!JSON.stringify(p).includes('/a')&&!JSON.stringify(p).includes('/b'));
 });
 
+test('a nested run finishing between heartbeats still publishes its role at shutdown', t => {
+  const f = fixture(t), parent = f.runtime('/a', 'a'), child = f.runtime('/b', 'b', '/a');
+  parent.emit('session_start'); child.emit('session_start');
+  const asyncDir = join(f.directory, 'quick-run');
+  mkdirSync(asyncDir, { mode: 0o700 });
+  parent.emit('tool_result', { toolName: 'subagent_resume', details: { asyncId: 'run', asyncDir } });
+  writeFileSync(join(asyncDir, 'status.json'), JSON.stringify({
+    lifecycleArtifactVersion: 3, runId: 'run', sessionId: '/a', state: 'complete',
+    steps: [{ agent: 'staff', sessionFile: '/b' }],
+  }), { mode: 0o600 });
+  f.advance(250);
+  parent.emit('session_shutdown');
+  assert.equal(f.project().nodes[1].agent, 'staff');
+});
+
 test('a nested background launch binds through only its own declared status artifact', t => {
   const f=fixture(t),a=f.runtime('/a','a'),b=f.runtime('/b','b','/a');a.emit('session_start');b.emit('session_start');
   const run=join(f.directory,'async-run');mkdirSync(run,{mode:0o700});
