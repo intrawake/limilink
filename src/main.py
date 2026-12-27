@@ -21,13 +21,6 @@ from typing import Any
 
 import sxpb
 
-try:
-    from opentelemetry import trace
-
-    tracer = trace.get_tracer("limilink")
-except ImportError:
-    tracer = None
-
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -1526,13 +1519,6 @@ async def _process_chat(
         if attempt.alarm:
             agent_args += ["--extension", str(extensions / "wake.mjs")]
         cmd = [exepath, *agent_args, "--mode", "rpc"]
-
-        if tracer:
-            span = trace.get_current_span()
-            span.set_attribute("limilink.session_id", safe_session_id)
-            span.set_attribute("limilink.agent", harness.value)
-            span.set_attribute("limilink.message", message)
-            span.set_attribute("limilink.model", current_model)
 
         spawn = asyncio.create_task(
             asyncio.create_subprocess_exec(

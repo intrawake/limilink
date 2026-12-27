@@ -42,7 +42,7 @@ def main():
                 FastAPIInstrumentor,
             )
 
-            FastAPIInstrumentor.instrument_app(app)
+            FastAPIInstrumentor.instrument_app(app, exclude_spans=["receive", "send"])
         except ImportError:
             print("OpenTelemetry FastAPI instrumentation not installed.")
 
