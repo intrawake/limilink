@@ -4,6 +4,8 @@ import asyncio
 import json
 from collections.abc import Callable
 
+import peer_messages
+
 
 class PiResponseError(ValueError):
     def __init__(self, error_message: object) -> None:
@@ -49,7 +51,7 @@ class LiveChat:
                 {
                     "id": record["id"],
                     "type": "prompt",
-                    "message": record["message"],
+                    "message": peer_messages.prompt(record),
                     "streamingBehavior": "steer",
                 }
             ).encode()

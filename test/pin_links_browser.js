@@ -20,10 +20,11 @@ async page => {
         await sessionMediaShelf.refresh();
         historyView.render([
             {role:'bot',content:'**[synth]( '+foreign+'/content)** [local](#p'+code+')'},
+            {role:'peer',peer:{id:'session_b',label:'#music'},content:'[shared]( #p'+code+')'},
             {role:'bot',content:'[gone]( '+foreign.replace(id,'f'.repeat(32))+'/content)'},
         ]);
     },{code,id,foreign});
-    for (const [label,owner] of [['synth','session_b'],['local','session_a']]) {
+    for (const [label,owner] of [['synth','session_b'],['local','session_a'],['shared','session_b']]) {
         const link = page.getByRole('link',{name:label,exact:true});
         const path = '/sessions/'+owner+'/media/'+id+'/content';
         check((await link.getAttribute('href')).endsWith(path), 'Wrong link: '+label);
@@ -42,5 +43,5 @@ async page => {
     check(await page.evaluate(() => currentSession==='session_a' && sessionMediaShelf.cards.size===1
         && [...sessionMediaShelf.cards.values()][0].item.name === 'session_a.wav'), 'Changed conversation or shelf');
     check(page.context().pages().length===1 && await page.inputValue('#message-input')==='my draft','New tab or lost draft');
-    return 'padded and short links, actual audio, Back, missing Pin, draft, shelf';
+    return 'padded and short links, actual audio, peer origin, Back, missing Pin, draft, shelf';
 }

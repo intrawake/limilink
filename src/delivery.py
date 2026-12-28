@@ -24,6 +24,7 @@ from typing import Callable
 
 from fastapi import HTTPException
 
+import peer_messages
 import wake as wake_alarm
 from rendezqueue_wake import Bell, Bells
 from send_receipt import SendConflict, SendIndeterminate, read_send, receipt_path
@@ -86,6 +87,9 @@ def read_operation(path: Path) -> dict:
             or not isinstance(record.get("session_id"), str)
             or record["session_id"] != path.parent.parent.name
             or not isinstance(record.get("message"), str)
+            or ("peer" in record and not peer_messages.valid_origin(record["peer"]))
+            or type(record.get("interactive", False)) is not bool
+            or ("peer" in record and record.get("interactive"))
             or "execution_id" not in record
             or "outcome" not in record
             or type(record.get("user_only", False)) is not bool
@@ -167,6 +171,8 @@ def public(record: dict) -> dict:
             "outcome",
         )
     }
+    if "peer" in record:
+        result["peer"] = record["peer"]
     if result["outcome"] is not None:
         body = result["outcome"]["body"]
         if "detail" in body and not isinstance(body["detail"], str):
@@ -187,6 +193,7 @@ class Attempt:
         self.stop_requested = False
         self.stops: list[dict] = []
         self.signal_error: Exception | None = None
+        self.peer_key: str | None = None
         self.live = False
         self.live_offer: Callable | None = None
         self.attached: dict[str, dict] = {}
@@ -225,6 +232,7 @@ class Attempt:
 class Lane:
     def __init__(self):
         self.sequence = 0
+        self.peer_count = 0
         self.queue: deque[tuple[dict, ExitStack, int]] = deque()
         self.task: asyncio.Task | None = None
         self.active: Attempt | None = None
@@ -233,6 +241,12 @@ class Lane:
         self._paused = False
         self.futures: dict[str, asyncio.Future] = {}
         self.unpersisted: dict[str, dict] = {}
+
+    def count_input(self, record):
+        if record.get("interactive"):
+            self.peer_count = 0
+        elif "peer" in record:
+            self.peer_count += 1
 
     def disarm(self):
         self.disarm_alarm()
@@ -368,6 +382,9 @@ class DeliveryOwner:
                     lane.paused = True
         if not set(ledger["acknowledged"]).issubset(seen):
             lane.paused = True
+        records.sort(key=lambda r: r["sequence"])
+        for record in records:
+            lane.count_input(record)
         # Rebuild only projections, never execution. Even this session mutation
         # must not overlap a writer inherited across the old service's death.
         fence = lock_file(self.root / f".execution-{sid}")
@@ -375,7 +392,7 @@ class DeliveryOwner:
             lane.paused = True
         else:
             try:
-                for record in sorted(records, key=lambda r: r["sequence"]):
+                for record in records:
                     if (
                         record["state"] in TERMINAL
                         and record["state"] != "indeterminate"
@@ -460,12 +477,16 @@ class DeliveryOwner:
             records = [r for r in records if r["state"] not in TERMINAL] + terminals
         return [public(r) for r in sorted(records, key=lambda r: r["sequence"])]
 
-    def replay(self, sid, rid, message):
+    def replay(self, sid, rid, message, peer=None):
         try:
             existing = self.lookup(sid, rid)
         except FileNotFoundError:
             return None
-        if existing["message"] != message:
+        sender = peer["id"] if peer else None
+        if (
+            existing["message"] != message
+            or existing.get("peer", {}).get("id") != sender
+        ):
             raise SendConflict(
                 "This operation ID is already bound to a different message"
             )
@@ -493,10 +514,19 @@ class DeliveryOwner:
                 "Acceptance could not be persisted; do not automatically resend."
             ) from None
         lane.sequence += 1
+        lane.count_input(record)
         return record
 
     async def admit_control(
-        self, sid, rid, message, command, read_reply=None, *, create=False
+        self,
+        sid,
+        rid,
+        message,
+        command,
+        read_reply=None,
+        *,
+        create=False,
+        interactive=False,
     ):
         self.validate_session(sid, create=create)
         lane = self.lane(sid)
@@ -540,6 +570,7 @@ class DeliveryOwner:
                     rid,
                     message,
                     state="succeeded",
+                    interactive=interactive,
                     outcome={"status": 200, "body": {"reply": reply}},
                 )
                 try:
@@ -558,7 +589,9 @@ class DeliveryOwner:
             self.schedule_alarm(sid, lane)
         return record, True
 
-    def admit(self, sid, rid, message, limit=16, *, create=False):
+    def admit(
+        self, sid, rid, message, limit=16, *, create=False, peer=None, interactive=False
+    ):
         if self.closed:
             raise HTTPException(503, "Service is shutting down; message not accepted")
         self.validate_session(sid, create=create)
@@ -568,10 +601,12 @@ class DeliveryOwner:
             lease_fd = stack.enter_context(self.admission(self.root, sid))
             if create:
                 (self.root / sid).mkdir(exist_ok=True)
-            existing = self.replay(sid, rid, message)
+            existing = self.replay(sid, rid, message, peer)
             if existing is not None:
                 return existing, False
-            stop = command_text(message.strip()) == "!stop"
+            if peer and lane.peer_count >= peer_messages.MAX_CONSECUTIVE:
+                raise HTTPException(429, "Peer limit reached. Wait for human input.")
+            stop = not peer and command_text(message.strip()) == "!stop"
             if stop:
                 lane.disarm()
             if lane.paused and not stop:
@@ -591,6 +626,10 @@ class DeliveryOwner:
             fields = (
                 {"stop_target": lane.active.id if lane.active else None} if stop else {}
             )
+            if peer:
+                fields["peer"] = peer
+            elif interactive:
+                fields["interactive"] = True
             record = self.accept(lane, sid, rid, message, **fields)
             lane.futures[rid] = self.loop.create_future()
             if stop:
@@ -714,7 +753,7 @@ class DeliveryOwner:
             return None
         record, lease, _ = lane.queue[1]
         # Don't overtake configuration, extension commands, or compaction.
-        if record["message"].lstrip().startswith(("!", "/")):
+        if not record.get("peer") and record["message"].lstrip().startswith(("!", "/")):
             return None
         attempt.attached[record["id"]] = record
         del lane.queue[1]
@@ -884,7 +923,7 @@ class DeliveryOwner:
                 token = current_attempt.set(attempt)
                 try:
                     reply = await self.execute(
-                        sid, record["message"], lease_fd, record["id"]
+                        sid, peer_messages.prompt(record), lease_fd, record["id"]
                     )
                     outcome = {"status": 200, "body": {"reply": reply}}
                     state = "succeeded"

@@ -2,7 +2,8 @@
 (() => {
     'use strict';
     const PAGE = 50;
-    const same = (a, b) => a.role === b.role && a.content === b.content;
+    const same = (a, b) => a.role === b.role && a.content === b.content
+        && a.peer?.id === b.peer?.id && a.peer?.label === b.peer?.label;
     const isPrefix = (before, after) => before.length <= after.length
         && before.every((item, index) => same(item, after[index]));
 
@@ -115,10 +116,19 @@
         return parts;
     }
 
-    function messageNode(item, session) {
+    function messageNode(item, openPeer, session) {
         const node = document.createElement('div');
         node.className = `message ${item.role === 'user' ? 'user' : 'bot'}`;
+        if (item.role === 'peer') {
+            node.className = 'message peer';
+            const sender = document.createElement('button');
+            sender.type = 'button';
+            sender.textContent = 'From ' + (item.peer?.label || 'another session');
+            sender.addEventListener('click', () => openPeer(item.peer?.id));
+            node.append(sender);
+        }
         if (item.role === 'user' && validSendId(item.request_id)) node.dataset.requestId = item.request_id;
+        const owner = item.role === 'peer' ? item.peer?.id : session;
         fenceParts(String(item.content)).forEach(part => {
             if (part.code) {
                 const pre = document.createElement('pre');
@@ -126,7 +136,7 @@
                 code.textContent = part.text;
                 pre.append(code);
                 node.append(pre);
-            } else for (const piece of part.literal ? [{text: part.text}] : linkParts(part.text, document.baseURI, session)) {
+            } else for (const piece of part.literal ? [{text: part.text}] : linkParts(part.text, document.baseURI, owner)) {
                 if (!piece.href) node.append(document.createTextNode(piece.text));
                 else {
                     const link = document.createElement('a');
@@ -150,8 +160,8 @@
         return new Set([...counts].filter(([, count]) => count === 1).map(([id]) => id));
     }
 
-    function create(chat, { empty, onPrepend, session }) {
-        const message = item => messageNode(item, session?.());
+    function create(chat, { empty, onPrepend, openPeer, session }) {
+        const message = item => messageNode(item, openPeer, session?.());
         let history = [], nodes = [], start = 0, initialized = false;
         const transients = new Map();
         let emptyNode = null;
@@ -264,5 +274,5 @@
             start() { return start; },
         };
     }
-    globalThis.LimilinkHistory = { version: 4, create, isPrefix, canonicalSendIds, linkParts, fenceParts, pageSize: PAGE };
+    globalThis.LimilinkHistory = { version: 5, create, isPrefix, canonicalSendIds, linkParts, fenceParts, pageSize: PAGE };
 })();

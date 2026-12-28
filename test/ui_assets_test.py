@@ -40,9 +40,9 @@ def test_current_entry_references_only_available_assets():
             "/arrange.css",
             "/activity.css",
             "/media.css",
-            "/history-view.js?v=4",
+            "/history-view.js?v=5",
             "/reply-state.js?v=1",
-            "/follow.js?v=reload1",
+            "/follow.js?v=peer1",
             "/media.js",
             "/activity.js",
         }

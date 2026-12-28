@@ -123,7 +123,10 @@ test('canonical optimistic coverage uses only unique explicit USER IDs; prefix i
     const source = await readFile(new URL('../src/ui/history-view.js', import.meta.url), 'utf8');
     const context = vm.createContext({ URL }); vm.runInContext(source, context);
     const helper = context.LimilinkHistory, id = 'a'.repeat(32);
-    assert.equal(helper.version, 4);
+    assert.equal(helper.version, 5);
+    const row = { role:'peer', content:'same', request_id:id, peer:{id:'x',label:'Alpha'} };
+    assert.equal(helper.canonicalSendIds([row]).size, 0);
+    assert.equal(helper.isPrefix([row], [{...row, peer:{...row.peer,id:'y'}}]), false);
     assert.equal(helper.canonicalSendIds([{role:'bot',content:'same',request_id:id}]).size, 0);
     assert.equal(helper.canonicalSendIds([{role:'user',content:'same',request_id:id}]).has(id), true);
     assert.equal(helper.canonicalSendIds([{role:'user',content:'same',request_id:id},{role:'user',content:'same',request_id:id}]).size, 0);

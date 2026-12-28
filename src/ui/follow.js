@@ -937,6 +937,8 @@ function validateOperation(id, op) {
 
 function applyOperation(id, op) {
     validateOperation(id, op);
+    // Only local sends belong in draft recovery. Peer input arrives via history.
+    if (op.peer) return false;
     let item = operations.get(id)?.get(op.id);
     if (savedDismissal(id, op.id)) {
         if (!item) ownOperation(id, item = { id: op.id });
@@ -1362,7 +1364,7 @@ async function admitOperation(id, request) {
     try {
         if (request.dismissed) return;
         const data = await api(`/sessions/${encodeURIComponent(id)}/operations`, {
-            ...jsonRequest('POST', { message: request.text, request_id: request.id }), signal: request.transport.signal,
+            ...jsonRequest('POST', { message: request.text, request_id: request.id, interactive: true }), signal: request.transport.signal,
         });
         if (!isTracked(id, request) || request.dismissed) return;
         if (data.operation?.id !== request.id) throw Error('Mismatched operation admission.');
@@ -1604,12 +1606,25 @@ async function initialize() {
     setSidebarBusy(true);
     try {
         await Promise.all([
-            globalThis.LimilinkHistory?.version === 4 ? null : import('/history-view.js?v=4'),
+            globalThis.LimilinkHistory?.version === 5 ? null : import('/history-view.js?v=5'),
             globalThis.LimilinkReplies ? null : import('/reply-state.js?v=1'),
         ]);
         replies = globalThis.LimilinkReplies.create();
         historyView = globalThis.LimilinkHistory.create(chat, {
             session: () => currentSession,
+            openPeer: async id => {
+                if (sidebarBusy) return;
+                const navigation = navigationVersion;
+                setSidebarBusy(true);
+                try {
+                    // The sender may have been created or reset since our last sidebar refresh.
+                    await readSessions();
+                    if (navigation !== navigationVersion) return;
+                    if (sessions.some(s => s.id === id && s.delete_at === undefined)) await selectSession(id);
+                    else notice('Sending session is unavailable.');
+                } catch { notice('Could not open the sending session.'); }
+                finally { setSidebarBusy(false); }
+            },
             empty: () => emptyConversation('New conversation', 'Start a conversation when you’re ready.'),
             onPrepend: () => { isScrolledToBottom = false; chatGeometry = measureChatGeometry(); scheduleReplyRead(); },
         });

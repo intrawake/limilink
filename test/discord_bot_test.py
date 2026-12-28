@@ -65,6 +65,7 @@ class TestDiscordBot(unittest.TestCase):
             bot.LIMILINK_URL,
             json={
                 "session_id": "fresh",
+                "interactive": True,
                 "message": message.content,
             },
         )
@@ -75,7 +76,7 @@ class TestDiscordBot(unittest.TestCase):
         send_reply.assert_awaited_with(message.channel, "ok", "fresh")
         post.assert_awaited_with(
             bot.LIMILINK_URL,
-            json={"session_id": "fresh", "message": "! news"},
+            json={"session_id": "fresh", "interactive": True, "message": "! news"},
         )
 
     def test_login_retries_outage_before_connecting(self):

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import time
@@ -30,6 +31,7 @@ from session_media import PRIVATE as MEDIA_HEADERS
 from runtime_paths import config_path, get_sessions_dir
 from pi_session import continued_session_identity
 import pin_storage
+import peer_messages
 
 from session_layout import (
     SESSION_STAGING_PREFIX,
@@ -118,7 +120,7 @@ def project_operation(root: Path, record: dict):
     token = projecting.set(True)
     try:
         path = str(root / record["session_id"])
-        append_to_history(path, "user", record["message"], request_id=record["id"])
+        append_to_history(path, **peer_messages.input_row(record))
         outcome = record["outcome"]
         if outcome is not None and not record.get("user_only"):
             body = outcome["body"]
@@ -157,18 +159,33 @@ def get_delivery_owner() -> DeliveryOwner:
     return owner
 
 
-def admit_operation(session_id, request_id, message, *, create=False, owner=None):
+def admit_operation(
+    session_id,
+    request_id,
+    message,
+    *,
+    create=False,
+    owner=None,
+    peer=None,
+    interactive=False,
+):
     cfg, _ = load_config()
     limit = cfg.get("session_queue_limit", 16)
     if type(limit) is not int or limit <= 0:
         raise HTTPException(500, "session_queue_limit must be a positive integer")
     return (owner or get_delivery_owner()).admit(
-        session_id, request_id, message, limit, create=create
+        session_id,
+        request_id,
+        message,
+        limit,
+        create=create,
+        peer=peer,
+        interactive=interactive,
     )
 
 
 async def admit_chat_operation(
-    session_id, request_id, message, *, create=False, owner=None
+    session_id, request_id, message, *, create=False, owner=None, interactive=False
 ):
     owner = owner or get_delivery_owner()
     command = command_text(message.strip())
@@ -181,8 +198,16 @@ async def admit_chat_operation(
             command,
             trace_reply if trace else None,
             create=create,
+            interactive=interactive,
         )
-    return admit_operation(session_id, request_id, message, create=create, owner=owner)
+    return admit_operation(
+        session_id,
+        request_id,
+        message,
+        create=create,
+        owner=owner,
+        interactive=interactive,
+    )
 
 
 def disarm_session(root: Path, session_id: str):
@@ -279,6 +304,7 @@ def _add_activity_observer(args: list[str], env: dict[str, str], session_path: s
 
 
 class ChatRequest(BaseModel):
+    interactive: StrictBool = False
     message: str
     session_id: str
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
@@ -720,6 +746,7 @@ async def delete_session(session_id: str):
 class HistoryItem(BaseModel):
     role: str
     content: str
+    peer: dict[str, str] | None = None
 
 
 class HistoryResponse(BaseModel):
@@ -742,7 +769,12 @@ def load_session_history(session_path: str) -> list[dict[Any, Any]]:
 
 
 def append_to_history(
-    session_path: str, role: str, content: str, *, request_id: str | None = None
+    session_path: str,
+    role: str,
+    content: str,
+    *,
+    request_id: str | None = None,
+    peer: dict | None = None,
 ):
     # During execution the operation is authoritative. Only project its history
     # after the terminal result is persisted by the owner.
@@ -751,13 +783,16 @@ def append_to_history(
     os.makedirs(session_path, exist_ok=True)
     history_file = Path(get_history_path(session_path))
     history = history_snapshot(history_file)["history"]
-    item = {"role": role, "content": content}
+    item: dict = {"role": role, "content": content}
+    if peer is not None:
+        item["peer"] = peer
     if request_id is not None:
         item["request_id"] = request_id
         existing = [
             entry
             for entry in history
-            if entry.get("role") == role and entry.get("request_id") == request_id
+            if (entry.get("role") == "bot") == (role == "bot")
+            and entry.get("request_id") == request_id
         ]
         if existing:
             if existing != [item]:
@@ -776,7 +811,11 @@ def append_to_history(
         temporary.unlink(missing_ok=True)
 
 
-@app.get("/sessions/{session_id}/history", response_model=HistoryResponse)
+@app.get(
+    "/sessions/{session_id}/history",
+    response_model=HistoryResponse,
+    response_model_exclude_none=True,
+)
 async def get_session_history(session_id: str):
     cfg, config_dir = load_config()
     sessions_dir = get_sessions_dir(cfg, config_dir)
@@ -976,11 +1015,16 @@ async def trace_reply(session_path: Path, message: str) -> str:
         return f"Trace error: {exc}"
 
 
-async def process_chat(session_id: str, message: str) -> str:
+async def process_chat(session_id: str, message: str, *, interactive=False) -> str:
     # Explicit legacy/Discord creation adapter; web operation admission is strict.
     owner = get_delivery_owner()
     record, _ = await admit_chat_operation(
-        session_id, uuid.uuid4().hex, message, create=True, owner=owner
+        session_id,
+        uuid.uuid4().hex,
+        message,
+        create=True,
+        owner=owner,
+        interactive=interactive,
     )
     record = await owner.wait(record)
     outcome = operation_outcome(record)
@@ -1529,6 +1573,14 @@ async def _process_chat(
         extensions = Path(__file__).resolve().parents[1] / "tool"
         agent_args += ["--extension", str(extensions / "early-reply.mjs")]
         agent_args += ["--extension", str(extensions / "session-liveness.mjs")]
+        peer_key = None
+        if not preset.get("readonly_mode_on", False):
+            agent_args += ["--extension", str(extensions / "message-session.mjs")]
+            peer_key = secrets.token_hex(32)
+            env["LIMILINK_PEER_KEY"] = peer_key
+            env["LIMILINK_PEER_PORT"] = str(
+                getattr(app.state, "peer_port", cfg.get("port", 8000))
+            )
         if attempt.alarm:
             agent_args += ["--extension", str(extensions / "wake.mjs")]
         cmd = [exepath, *agent_args, "--mode", "rpc"]
@@ -1556,11 +1608,12 @@ async def _process_chat(
             assert attempt.record is not None and attempt.claim_steer is not None
             assert attempt.finish_live is not None
             attempt.live = True
+            attempt.peer_key = peer_key
             driver = LiveChat(
                 process,
                 attempt.claim_steer,
                 lambda item: publish_live_text(
-                    session_path, "user", item["message"], item["id"]
+                    session_path, **peer_messages.input_row(item)
                 ),
                 lambda text: publish_live_text(
                     session_path, "bot", text, uuid.uuid4().hex
@@ -1578,6 +1631,7 @@ async def _process_chat(
                 return "Agent process stopped."
             return ""
         finally:
+            attempt.peer_key = None
             attempt.live_offer = None
             # A service shutdown cannot abandon an in-flight spawn. Settle the
             # exact attempt, preserving ordinary process-group signal scope.
@@ -1609,10 +1663,10 @@ async def _process_chat(
         raise ExecutionUncertain(str(e)) from e
 
 
-def publish_live_text(path, role, text, request_id):
+def publish_live_text(path, role, content, request_id, peer=None):
     token = projecting.set(True)
     try:
-        append_to_history(path, role, text, request_id=request_id)
+        append_to_history(path, role, content, request_id=request_id, peer=peer)
     finally:
         projecting.reset(token)
 
@@ -1691,7 +1745,11 @@ async def identified_chat(request: ChatRequest) -> JSONResponse:
         owner = get_delivery_owner()
         try:
             record, _ = await admit_chat_operation(
-                request.session_id, request.request_id, request.message, owner=owner
+                request.session_id,
+                request.request_id,
+                request.message,
+                owner=owner,
+                interactive=request.interactive,
             )
         except SendIndeterminate:
             # A validated v1 completion has no exact message/sequence to invent
@@ -1771,20 +1829,25 @@ def recovery_context(path: Path, records: list) -> dict:
     ):
         raise ValueError("History cannot be verified; recovery does not repair history")
     for record in records:
-        expected = {"user": record["message"]}
+        expected = [peer_messages.input_row(record)]
         if record["state"] != "indeterminate" and record["outcome"] is not None:
             body = record["outcome"]["body"]
             text = body.get("reply", body.get("detail", ""))
-            expected["bot"] = text if isinstance(text, str) else json.dumps(text)
-        for role, content in expected.items():
+            expected.append(
+                {
+                    "role": "bot",
+                    "request_id": record["id"],
+                    "content": text if isinstance(text, str) else json.dumps(text),
+                }
+            )
+        for row in expected:
             found = [
                 item
                 for item in history
-                if item.get("request_id") == record["id"] and item["role"] == role
+                if item.get("request_id") == record["id"]
+                and (item["role"] == "bot") == (row["role"] == "bot")
             ]
-            if found and found != [
-                {"role": role, "content": content, "request_id": record["id"]}
-            ]:
+            if found and found != [row]:
                 raise ValueError(
                     "History conflicts with an operation receipt; recovery will not overwrite it"
                 )
@@ -2054,7 +2117,41 @@ async def post_recovery(session_id: str, request: RecoveryRequest):
         ) from exc
 
 
+@app.post("/sessions/{session_id}/peer-messages")
+async def post_peer_message(
+    session_id: str, message: peer_messages.PeerMessage, request: Request
+):
+    owner = get_delivery_owner()
+    sender = peer_messages.sender(request, owner)
+    if sender == session_id:
+        raise HTTPException(400, "Cannot message your own session")
+    with lifecycle_gate:
+        sessions = {
+            s["id"]: s for s in list_session_details(owner.root) if "delete_at" not in s
+        }
+        if sender not in sessions or session_id not in sessions:
+            raise HTTPException(409, "Session unavailable")
+        try:
+            _, created = admit_operation(
+                session_id,
+                message.request_id,
+                message.message,
+                owner=owner,
+                peer=peer_messages.origin(sessions[sender]),
+            )
+        except SendConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (SendIndeterminate, OSError, ValueError):
+            raise HTTPException(503, "Admission unconfirmed. Do not resend.") from None
+    return JSONResponse(
+        {"session_id": session_id, "request_id": message.request_id, "accepted": True},
+        status_code=202 if created else 200,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 class OperationRequest(BaseModel):
+    interactive: StrictBool = False
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     message: str
 
@@ -2067,7 +2164,10 @@ def operation_error(exc):
 async def post_operation(session_id: str, request: OperationRequest):
     try:
         record, created = await admit_chat_operation(
-            session_id, request.request_id, request.message
+            session_id,
+            request.request_id,
+            request.message,
+            interactive=request.interactive,
         )
         return JSONResponse(
             {"operation": public(record)}, status_code=202 if created else 200
@@ -2128,7 +2228,9 @@ async def chat_endpoint(request: ChatRequest):
     try:
         if request.request_id is not None:
             return await identified_chat(request)
-        reply_text = await process_chat(request.session_id, request.message)
+        reply_text = await process_chat(
+            request.session_id, request.message, interactive=request.interactive
+        )
         return {"reply": reply_text}
     except HTTPException:
         raise

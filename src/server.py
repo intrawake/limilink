@@ -92,6 +92,7 @@ def main():
     signal.signal(signal.SIGTERM, signal_handler)
     signal.signal(signal.SIGINT, signal_handler)
 
+    app.state.peer_port = port
     print(f"Starting server on port {port}...")
 
     config = uvicorn.Config(

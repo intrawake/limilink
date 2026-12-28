@@ -51,7 +51,9 @@ def reply_evidence(history: list[dict], revision: str) -> dict:
         digest = hashlib.sha256(b"limilink-canonical-reply-v1\0")
         for position, item in enumerate(history[: index + 1]):
             pair = json.dumps(
-                [item["role"], item["content"]],
+                [item["role"], item["content"], item.get("peer")]
+                if item["role"] == "peer"
+                else [item["role"], item["content"]],
                 separators=(",", ":"),
                 ensure_ascii=True,
             )

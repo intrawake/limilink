@@ -277,7 +277,11 @@ async def on_message(message):
     async with message.channel.typing():
         try:
             async with httpx.AsyncClient(timeout=None) as http_client:
-                payload = {"message": message.content, "session_id": session_id}
+                payload = {
+                    "message": message.content,
+                    "session_id": session_id,
+                    "interactive": getattr(message.author, "bot", True) is False,
+                }
                 response = await http_client.post(LIMILINK_URL, json=payload)
                 response.raise_for_status()
 
