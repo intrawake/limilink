@@ -73,8 +73,10 @@ function isTracked(id, request) { return operations.get(id)?.get(request.id) ===
 function pendingFor(id) { return trackedFor(id).filter(item => !item.dismissed && ['staged', 'sending', 'queued', 'running'].includes(item.state)); }
 function recoverable(request) { return !request.dismissed && ['unknown', 'unsent', 'refused', 'failed', 'cancelled', 'interrupted_not_started', 'indeterminate'].includes(request.state); }
 function hasUnresolvedOperations(id) { return trackedFor(id).some(item => !item.dismissed && ['sending', 'queued', 'running', 'unknown', 'indeterminate'].includes(item.state)); }
+// Stop alone can bypass a blocked Send. Leave command parsing to the server.
+function isStop(text) { return /^![ \u00a0\u202f]*stop$/.test(text.trim()); }
 function hasSendCapacity(id, text) {
-    const extra = text.trim() === '!stop' ? 1 : 0;
+    const extra = isStop(text) ? 1 : 0;
     const retained = key => trackedFor(key).filter(item => !item.dismissed && (recoverable(item) || !TERMINAL_STATES.has(item.state))).length;
     return retained(id) < MAX_SESSION_SENDS + extra
         && [...operations.keys()].reduce((count, key) => count + retained(key), 0) < MAX_TOTAL_SENDS + extra;
@@ -903,7 +905,7 @@ function blocksAdmission(id, item) {
 }
 
 function holdSuccessors(id) {
-    for (const item of trackedFor(id)) if (item.state === 'staged' && item.text.trim() !== '!stop') {
+    for (const item of trackedFor(id)) if (item.state === 'staged' && !isStop(item.text)) {
         item.state = 'unsent';
         item.display = false;
     }
@@ -1390,7 +1392,7 @@ function pumpAdmissions(id) {
     const records = trackedFor(id).filter(item => !item.dismissed);
     if (records.some(item => item.transport)) return;
     const blocked = records.some(item => blocksAdmission(id, item));
-    const next = records.find(item => item.state === 'staged' && (!blocked || item.text.trim() === '!stop'));
+    const next = records.find(item => item.state === 'staged' && (!blocked || isStop(item.text)));
     if (next) void admitOperation(id, next);
 }
 
@@ -1403,7 +1405,7 @@ async function sendMessage() {
         return;
     }
     const id = currentSession;
-    const stop = text.trim() === '!stop';
+    const stop = isStop(text);
     if (!stop && trackedFor(id).some(item => !item.dismissed && blocksAdmission(id, item))) {
         notice('Not sent: an earlier acceptance is unknown. Check it and explicitly restore or dismiss saved messages first. Your draft is unchanged.');
         return;

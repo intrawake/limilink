@@ -8,6 +8,17 @@ import { controller, operation } from './delivery_controller.mjs';
 // pending/display/uncertain owners. Exercise real send/admission behavior instead.
 const posts = ui => ui.calls.filter(call => call.options.method === 'POST');
 
+test('Send preserves command text and lets spaced Stop bypass an uncertain request', async () => {
+    const ui = await controller();
+    await ui.send('x', '!  compact Keep  this! And that.');
+    posts(ui)[0].respond({ operation: operation(posts(ui)[0], 'indeterminate', 2) }, 202);
+    await ui.flush();
+    await ui.send('x', 'Nice! stop');
+    await ui.send('x', '!\nstop');
+    await ui.send('x', '! stop');
+    assert.deepEqual(posts(ui).map(call => call.body.message), ['!  compact Keep  this! And that.', '! stop']);
+});
+
 test('stale snapshots, disconnected reads and busy sessions never disable Send', async () => {
     const ui = await controller();
     ui.run("serverBusy.add('x'); connected=false; historyReady=false; checkingSnapshot=true; updateInputState();");

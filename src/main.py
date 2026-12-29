@@ -48,6 +48,7 @@ from session_layout import (
 from delivery import (
     DeliveryOwner,
     ExecutionUncertain,
+    command_text,
     current_attempt,
     projecting,
     public,
@@ -164,12 +165,16 @@ async def admit_chat_operation(
     session_id, request_id, message, *, create=False, owner=None
 ):
     owner = owner or get_delivery_owner()
-    stripped = message.strip()
-    if is_wake_control(message):
-        return await owner.admit_control(session_id, request_id, message, create=create)
-    if stripped == "!trace" or stripped.startswith("!trace "):
+    command = command_text(message.strip())
+    trace = command == "!trace" or command.startswith("!trace ")
+    if trace or is_wake_control(command):
         return await owner.admit_control(
-            session_id, request_id, message, trace_reply, create=create
+            session_id,
+            request_id,
+            message,
+            command,
+            trace_reply if trace else None,
+            create=create,
         )
     return admit_operation(session_id, request_id, message, create=create, owner=owner)
 
@@ -1052,6 +1057,7 @@ async def _process_chat(
         if current_reasoning_effort is None:
             current_reasoning_effort = preset.get("reasoning_effort")
 
+        message = command_text(message)
         # Handle agent switching command
         if message.startswith("!agent"):
             append_user()
@@ -2130,7 +2136,7 @@ async def _run_notifyme_task(session_id: str, message: str):
     # The idle check and process_chat admission have no intervening await.
     # process_chat is an adapter to the same owner, never another executor.
     owner = get_delivery_owner()
-    if owner.busy(safe_id) or is_wake_control(message):
+    if owner.busy(safe_id) or is_wake_control(command_text(message.strip())):
         return  # A background notification cannot arm or change an alarm.
     try:
         reply_text = await process_chat(session_id, message)

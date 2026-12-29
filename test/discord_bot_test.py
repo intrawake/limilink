@@ -39,6 +39,45 @@ class TestDiscordBot(unittest.TestCase):
         os.chdir(self.old_cwd)
         shutil.rmtree(self.test_dir)
 
+    @patch("demo.discord_bot.send_limilink_reply", new_callable=AsyncMock)
+    @patch("demo.discord_bot.httpx.AsyncClient")
+    def test_channel_keyboard_spaces(self, client, send_reply):
+        message = MagicMock()
+        message.author.bot = False
+        message.channel.id = 123
+        message.channel.name = "limilink-test"
+        message.channel.send = AsyncMock()
+        post = AsyncMock()
+        client.return_value.__aenter__.return_value.post = post
+        post.return_value = MagicMock(status_code=200)
+        post.return_value.json.return_value = {"session_id": "fresh", "reply": "ok"}
+
+        message.content = "! new example"
+        asyncio.run(bot.on_message(message))
+        post.assert_awaited_once_with(
+            f"http://localhost:{bot.port}/sessions?agent=example"
+        )
+        self.assertEqual(bot.channel_sessions["123"], "fresh")
+
+        message.content = "!  compact Keep  this! And that."
+        asyncio.run(bot.on_message(message))
+        post.assert_awaited_with(
+            bot.LIMILINK_URL,
+            json={
+                "session_id": "fresh",
+                "message": message.content,
+            },
+        )
+        send_reply.assert_awaited_once_with(message.channel, "ok", "fresh")
+
+        message.content = "! news"
+        asyncio.run(bot.on_message(message))
+        send_reply.assert_awaited_with(message.channel, "ok", "fresh")
+        post.assert_awaited_with(
+            bot.LIMILINK_URL,
+            json={"session_id": "fresh", "message": "! news"},
+        )
+
     def test_login_retries_outage_before_connecting(self):
         async def run_test():
             real_client = discord.Client(intents=discord.Intents.none())

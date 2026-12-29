@@ -189,6 +189,41 @@ async def test_fifo_compact_and_chat(harness, first, second):
 
 
 @pytest.mark.asyncio
+async def test_command_spaces_are_parsed_without_changing_send_identity(harness):
+    root, _, client, event, _ = harness
+    response = await client.post(
+        "/chat", json={"session_id": "x", "message": "! agent new"}
+    )
+    assert response.json()["reply"] == "Agent switched to: new"
+
+    text = "!  compact Keep  this! And that."
+    active = await submit(client, text, 1)
+    assert active["message"] == text
+    assert (await event())["message"] == "Keep  this! And that."
+    for i, (command, reply) in enumerate(
+        [
+            ("! wake off", "Wake alarm: off."),
+            ("!\u00a0trace tool bad", "COUNT must be an integer between 1 and 100."),
+        ],
+        2,
+    ):
+        control = await submit(client, command, i)
+        assert control["outcome"]["body"]["reply"] == reply
+
+    stop = await submit(client, "! stop", 4)
+    assert (await terminal(client, active))["state"] == "cancelled"
+    assert (await terminal(client, stop))["state"] == "succeeded"
+    history = json.loads((root / "x/chat_history.json").read_text())
+    assert text in [item["content"] for item in history]
+    for message, status in [("! stop", 200), ("!stop", 409)]:
+        replay = await client.post(
+            "/sessions/x/operations",
+            json={"request_id": stop["id"], "message": message},
+        )
+        assert replay.status_code == status
+
+
+@pytest.mark.asyncio
 async def test_trace_replies_in_history_while_turn_and_full_queue_wait(harness):
     root, cfg, client, event, release = harness
     cfg["session_queue_limit"] = 1

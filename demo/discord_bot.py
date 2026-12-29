@@ -15,6 +15,7 @@ import httpx2 as httpx
 from discord.ext import tasks
 
 import otel_setup
+from delivery import command_text
 from main import get_sessions_dir, load_config
 from runtime_paths import assert_state_ready
 
@@ -234,8 +235,8 @@ async def on_message(message):
 
     channel_id_str = str(message.channel.id)
 
-    if message.content.strip().startswith("!new"):
-        parts = message.content.strip().split(maxsplit=1)
+    parts = command_text(message.content.strip()).split(maxsplit=1)
+    if parts and parts[0] == "!new":
         agent_arg = parts[1].strip() if len(parts) > 1 else None
 
         # Ask the server to create a new session (server generates the ID)

@@ -46,6 +46,11 @@ projecting: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
+def command_text(message: str) -> str:
+    """Ignore keyboard spaces for command parsing, never for receipts or history."""
+    return re.sub(r"^![ \u00a0\u202f]+(?=[a-zA-Z])", "!", message)
+
+
 class ExecutionUncertain(RuntimeError):
     """Effects/configuration or writer settlement cannot safely be confirmed."""
 
@@ -490,7 +495,9 @@ class DeliveryOwner:
         lane.sequence += 1
         return record
 
-    async def admit_control(self, sid, rid, message, read_reply=None, *, create=False):
+    async def admit_control(
+        self, sid, rid, message, command, read_reply=None, *, create=False
+    ):
         self.validate_session(sid, create=create)
         lane = self.lane(sid)
 
@@ -508,7 +515,7 @@ class DeliveryOwner:
             if existing is not None:
                 return existing, False
             if read_reply is not None:
-                reply = await read_reply(path, message)
+                reply = await read_reply(path, command)
                 existing = replay_or_check_available()
                 if existing is not None:
                     return existing, False
@@ -526,7 +533,7 @@ class DeliveryOwner:
                 )
             try:
                 if read_reply is None:
-                    reply = wake_alarm.command(lane, message, self.loop.time())
+                    reply = wake_alarm.command(lane, command, self.loop.time())
                 record = self.accept(
                     lane,
                     sid,
@@ -564,7 +571,7 @@ class DeliveryOwner:
             existing = self.replay(sid, rid, message)
             if existing is not None:
                 return existing, False
-            stop = message.strip() == "!stop"
+            stop = command_text(message.strip()) == "!stop"
             if stop:
                 lane.disarm()
             if lane.paused and not stop:
