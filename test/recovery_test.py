@@ -83,6 +83,10 @@ async def test_recover_preserves_uncertainty_and_never_replays_after_restart(har
     release(start)
     assert (await terminal(client, new))["state"] == "succeeded"
     owner = main.get_delivery_owner()
+    # A terminal Send does not imply the writer has released its lease.
+    worker = owner.lane("x").task
+    assert worker is not None
+    await worker
     owner.uncertain(owner.lane("x"), owner.lookup("x", new["id"]), "a new uncertainty")
     # Old confirmation does not authorize this new indeterminate operation.
     await confirm(client, snapshot)
