@@ -637,7 +637,9 @@ async def resolve_destination(name: str):
 
 @app.post("/named-sessions/{name}/notify", status_code=202)
 async def notify_destination(name: str, request: Request):
-    if request.scope["scheme"] != "https":
+    if request.scope["scheme"] != "https" and not (
+        request.client and request.client.host == "127.0.0.1"
+    ):
         raise HTTPException(403, "HTTPS required.")
     headers = request.headers.getlist("authorization")
     scheme, _, token = headers[0].partition(" ") if len(headers) == 1 else ("", "", "")
@@ -660,21 +662,28 @@ async def notify_destination(name: str, request: Request):
         # notification to the replacement, even if it has the same key.
         root = Path(get_sessions_dir(cfg, config_dir))
         sid = destination_id(root, name)
-        message = await channel_notifications.read_message(request)
-        if target.notification_prefix:
-            message = f"{target.notification_prefix}\n\n{message}"
+        notice = await channel_notifications.read_message(request)
         with lifecycle_gate:
             if (
                 load_config() != (cfg, config_dir)
                 or sid != destination_id(root, name)
+                or (notice.session_id is not None and notice.session_id != sid)
                 or session_is_busy(root, sid)
             ):
                 raise HTTPException(409, "Channel unavailable.")
-            admit_operation(sid, uuid.uuid4().hex, message)
+            admit_operation(
+                sid,
+                notice.request_id or uuid.uuid4().hex,
+                notice.render(target.notification_prefix),
+            )
+    except SendConflict as exc:
+        raise HTTPException(409, "Request ID already in use.") from exc
     except (OSError, ValueError):
         raise HTTPException(
             503, "Admission unconfirmed. Do not resend automatically."
         ) from None
+    if notice.request_id:
+        return {"accepted": True, "session_id": sid, "request_id": notice.request_id}
     return {"accepted": True}
 
 

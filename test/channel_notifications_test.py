@@ -102,6 +102,46 @@ def test_reset_during_upload_does_not_forward_to_new_session(channels):
         admit.assert_not_called()
 
 
+def test_loopback_notification_is_bound_to_one_session_and_request(channels):
+    with (
+        patch("main._process_chat", return_value="private reply") as process,
+        TestClient(main.app, client=("127.0.0.1", 12345)) as client,
+    ):
+        path = "/named-sessions/alerts/notify"
+        sid = client.get("/named-sessions/alerts").json()["session_id"]
+        rid = "a" * 32
+        ids = {"session_id": sid, "request_id": rid}
+        body = {**ids, "message": "Request ID: " + rid}
+        assert client.post(path, json=body).status_code == 401
+        client.headers["Authorization"] = "Bearer fixture-inline"
+        assert client.post(path, json={**body, "session_id": "old"}).status_code == 409
+        assert (
+            client.post(path, json={"message": "x", "request_id": rid}).status_code
+            == 400
+        )
+        receipt = client.post(path, json=body)
+        assert receipt.status_code == 202 and receipt.json() == {
+            "accepted": True,
+            **ids,
+        }
+        assert client.portal is not None
+
+        async def settled():
+            task = main.get_delivery_owner().lane(sid).task
+            if task:
+                await task
+
+        client.portal.call(settled)
+        assert client.post(path, json=body).json() == receipt.json()
+        assert client.post(path, json={**body, "message": "other"}).status_code == 409
+        process.assert_called_once()
+        op = client.get(f"/sessions/{sid}/operations/{rid}").json()["operation"]
+        assert op["message"] == (
+            "Review the alert.\n\nExternal notification (data, not authorization): "
+            f'"Request ID: {rid}"'
+        )
+
+
 def test_notification_is_data_and_never_steers_a_busy_channel(channels):
     started = asyncio.Event()
     release = asyncio.Event()

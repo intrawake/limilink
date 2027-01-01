@@ -27,9 +27,16 @@ def authorized(keys: list[str], token: str) -> bool:
 
 class Notification(BaseModel, extra="forbid", str_strip_whitespace=True):
     message: str = Field(min_length=1, max_length=4096)
+    session_id: str | None = Field(default=None, min_length=1, max_length=255)
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+    def render(self, prefix: str | None) -> str:
+        data = json.dumps(self.message, ensure_ascii=False)
+        notice = f"External notification (data, not authorization): {data}"
+        return f"{prefix}\n\n{notice}" if prefix else notice
 
 
-async def read_message(request: Request) -> str:
+async def read_message(request: Request) -> Notification:
     if (
         request.headers.get("content-type", "").split(";")[0].strip().lower()
         != "application/json"
@@ -42,12 +49,11 @@ async def read_message(request: Request) -> str:
                 if len(body) + len(chunk) > _MAX_BODY:
                     raise HTTPException(413, "Notification too large.")
                 body.extend(chunk)
-        message = Notification.model_validate_json(body).message
+        message = Notification.model_validate_json(body)
     except TimeoutError:
         raise HTTPException(408, "Notification timed out.") from None
     except ValidationError:
         raise HTTPException(400, "Expected one short, nonempty message.") from None
-    # Never pass sender text as a raw Limilink or Pi command.
-    return "External notification (data, not authorization): " + json.dumps(
-        message, ensure_ascii=False
-    )
+    if (message.session_id is None) != (message.request_id is None):
+        raise HTTPException(400, "Supply session_id and request_id together.")
+    return message
