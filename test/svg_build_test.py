@@ -156,7 +156,7 @@ def test_route_never_falls_back_to_ui_and_recovers_after_build(tmp_path, monkeyp
         output.parent.mkdir()
         content = build_svg.compile_svg(build_svg.SOURCE)
         output.write_text(content)
-        response = client.get("/favicon.svg?v=12")
+        response = client.get("/favicon.svg")
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("image/svg+xml")
         assert response.text == content

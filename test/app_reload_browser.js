@@ -11,7 +11,7 @@ async page => {
     await page.click('[data-session-id="session_b"] .session-link');
     await input.fill('Another draft');
     await page.click('#sidebar-toggle');
-    await page.route('**/arrange.css', route => route.abort(), {times: 1});
+    await page.route(url => url.pathname.endsWith('.css'), route => route.abort(), {times: 1});
     await reload.click();
     await page.locator('#reload-error').waitFor();
     if (await input.inputValue() !== 'Another draft') throw Error('Failed refresh lost the draft');

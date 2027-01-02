@@ -173,16 +173,6 @@ def test_malformed_session_observation_fails_closed(recorded, field, value):
     assert not activity_snapshot(path, False)["available"]
 
 
-def test_activity_assets_are_separate_and_loaded_after_chat():
-    with TestClient(main.app) as client:
-        html = client.get("/").text
-        assert 'id="activity-panel"' in html
-        assert html.index('src="/follow.js?v=peer1"') < html.index('src="/activity.js"')
-        assert 'href="/activity.css"' in html
-        assert client.get("/activity.js").status_code == 200
-        assert client.get("/activity.css").status_code == 200
-
-
 def test_usage_summaries_pass_existing_event_contract_without_new_fields(recorded):
     path, snapshot = recorded
     label = "Model response · Input 1,234 · Output 56 · Cache read 8,000 · Cache write 0 tokens"

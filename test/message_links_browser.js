@@ -5,11 +5,11 @@ async page => {
     const check = (value, message) => { if (!value) throw Error(message); };
     const variant = 'follow';
     // The current controller must upgrade a stale helper without an old UI copy.
-    const entry = page.url();
-    const html = (await (await page.request.get(entry)).text())
-        .replace('    <script src="/history-view.js?v=5" defer></script>\n', '<script>globalThis.LimilinkHistory={version:2,create(){throw Error("Stale helper used");}}</script>\n')
-        .replace('    <script src="/reply-state.js?v=1" defer></script>\n', '');
-    await page.route(entry, route => route.fulfill({ body: html, contentType: 'text/html' }));
+    const historyHelper = url => url.pathname === '/history-view.js';
+    await page.route(historyHelper, route => route.fulfill({
+        contentType: 'text/javascript',
+        body: 'globalThis.LimilinkHistory={version:2,create(){throw Error("Stale helper used");}}',
+    }), { times: 1 });
     const bot = content => ({ role: 'bot', content });
     const history = Array.from({ length: 60 }, (_, i) => bot(i ? 'Padding ' + i : '[Older](/older)'));
     history.push(...[
@@ -110,7 +110,7 @@ async page => {
         if (held) { await held.route.fulfill({ status: 500, json: { detail: 'Fixture cleanup' } }); held.resolve(); }
         await page.unroute('**/sessions/*/operations');
         await page.unroute(snapshot);
-        await page.unroute(entry);
+        await page.unroute(historyHelper);
         await page.context().unroute('https://example.invalid/**');
     }
 }

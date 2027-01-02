@@ -3,7 +3,6 @@
 from html.parser import HTMLParser
 from pathlib import Path
 from struct import unpack_from
-from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,13 +15,18 @@ class EntryAssets(HTMLParser):
         super().__init__()
         self.urls = []
         self.links = {}
+        self.icons = []
 
     def handle_starttag(self, tag, attrs):
         fields = dict(attrs)
         if tag == "script" and fields.get("src"):
             self.urls.append(fields["src"])
         if tag == "link":
-            if fields.get("rel") == "stylesheet":
+            if fields.get("rel") == "icon":
+                self.icons.append(
+                    (fields["href"].partition("?")[0], fields.get("type"))
+                )
+            elif fields.get("rel") == "stylesheet":
                 self.urls.append(fields["href"])
             elif fields.get("rel") in ("manifest", "apple-touch-icon"):
                 self.links[fields["rel"]] = fields["href"]
@@ -36,22 +40,24 @@ def test_current_entry_references_only_available_assets():
         assert entry.content == (ui / "resume.html").read_bytes()
         assets = EntryAssets()
         assets.feed(entry.text)
-        assert set(assets.urls) == {
+        paths = [url.partition("?")[0] for url in assets.urls]
+        assert set(paths) == {
             "/arrange.css",
             "/activity.css",
             "/media.css",
-            "/history-view.js?v=5",
-            "/reply-state.js?v=1",
-            "/follow.js?v=peer1",
+            "/history-view.js",
+            "/reply-state.js",
+            "/follow.js",
             "/media.js",
             "/activity.js",
         }
-        for url in assets.urls:
+        assert 'id="activity-panel"' in entry.text
+        assert paths.index("/follow.js") < paths.index("/activity.js")
+        assert assets.icons == [("/favicon.svg", "image/svg+xml")]
+        for url, path in zip(assets.urls, paths):
             response = client.get(url)
             assert response.status_code == 200
-            assert (
-                response.content == (ui / urlsplit(url).path.lstrip("/")).read_bytes()
-            )
+            assert response.content == (ui / path.lstrip("/")).read_bytes()
 
 
 def test_installed_chat_opens_the_shell_and_serves_its_icons():
