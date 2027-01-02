@@ -195,10 +195,27 @@ class LiveChat:
             await asyncio.gather(stderr, return_exceptions=True)
 
 
+def is_commentary(block):
+    if block.get("phase") is not None:
+        return block["phase"] == "commentary"
+    # Pi's OpenAI Responses adapter encodes the phase in a v1 text signature.
+    signature = block.get("textSignature")
+    if not isinstance(signature, str) or not signature.startswith("{"):
+        return False
+    try:
+        data = json.loads(signature)
+    except (ValueError, RecursionError):
+        return False
+    return (
+        data.get("v") == 1
+        and isinstance(data.get("id"), str)
+        and data.get("phase") == "commentary"
+    )
+
+
 def text_blocks(message, *, commentary):
     return "\n".join(
         block["text"]
         for block in message.get("content", [])
-        if block.get("type") == "text"
-        and (block.get("phase") == "commentary") == commentary
+        if block.get("type") == "text" and is_commentary(block) == commentary
     ).strip()

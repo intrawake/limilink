@@ -23,6 +23,29 @@ def send(*events):
     return result, history
 
 
+def test_pi_commentary_reaches_chat_once_and_stays_out_of_final_reply():
+    progress = {
+        "type": "text",
+        "text": "Checking.",
+        "textSignature": '{"v":1,"id":"msg_1","phase":"commentary"}',
+    }
+    result, history = send(
+        assistant(reason="toolUse", blocks=[progress]),
+        assistant(
+            "Done.",
+            blocks=[{"type": "text", "text": "Verified.", "phase": "commentary"}],
+        ),
+        SETTLED,
+    )
+    assert result.json()["reply"] == "Done."
+    assert [item["content"] for item in history] == [
+        "Help",
+        "Checking.",
+        "Verified.",
+        "Done.",
+    ]
+
+
 def test_final_reply_survives_child_notice_and_excludes_thinking():
     result, history = send(
         assistant(
