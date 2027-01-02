@@ -151,6 +151,21 @@ async page => {
         await page.waitForFunction(() => !replies.isUnread('session_c'));
         check(await input.inputValue() === 'Keep this draft', 'Unread tracking lost the draft');
 
+        stage = 'next unread';
+        await external('session_a', 'First ' + run);
+        await external('session_b', 'Second ' + run);
+        await page.waitForFunction(() => replies.isUnread('session_a') && replies.isUnread('session_b'));
+        for (const id of ['session_a', 'session_b']) {
+            await page.locator('#sidebar-toggle.unread').click();
+            await page.getByRole('button', {name: 'Next unread conversation'}).click();
+            await page.waitForFunction(id => currentSession === id && !replies.isUnread(id), id);
+        }
+        check(!await page.locator('#sidebar-toggle.unread').count(), 'Menu stayed badged after the last unread');
+        await page.locator('#sidebar-toggle').click();
+        check(await page.locator('#next-unread').isHidden(), 'Unread jump stayed visible');
+        await row('session_c').locator('.session-link').click();
+        check(await input.inputValue() === 'Keep this draft', 'Unread jump lost the draft');
+
         // Removing an unadmitted optimistic bubble must restore the empty state.
         stage = 'empty recovery';
         const previousSession = await page.evaluate(() => currentSession);

@@ -281,6 +281,12 @@ function deliveryStatus(id) {
     return '';
 }
 
+function nextUnread() {
+    const start = sessions.findIndex(s => s.id === currentSession) + 1;
+    return [...sessions.slice(start), ...sessions.slice(0, start)]
+        .find(s => s.delete_at === undefined && replies?.isUnread(s.id));
+}
+
 function renderSessions() {
     cancelNamePress();
     const scrollTop = sessionList.scrollTop;
@@ -289,6 +295,10 @@ function renderSessions() {
     const focusSelector = active.classList.contains('session-link') ? '.session-link' : active.classList.contains('trash-button') ? '.trash-button' : 'summary';
     sessionList.replaceChildren();
     byId('session-count').textContent = String(sessions.length);
+    const unread = !!nextUnread();
+    byId('sidebar-toggle').classList.toggle('unread', unread);
+    byId('sidebar-toggle').setAttribute('aria-label', unread ? 'Open sessions, unread replies' : 'Open sessions');
+    if (byId('next-unread')) byId('next-unread').hidden = !unread;
     for (const session of sessions) {
         const index = sessions.findIndex(item => item.id === session.id);
         const row = document.createElement('li');
@@ -1523,6 +1533,12 @@ window.addEventListener('popstate', event => {
 });
 
 byId('sidebar-toggle').addEventListener('click', () => setDrawer(true));
+byId('next-unread')?.addEventListener('click', () => {
+    const next = nextUnread();
+    if (!next) return;
+    if (next.id === currentSession) pinChatToBottom();
+    selectSession(next.id);
+});
 byId('sidebar-close').addEventListener('click', () => setDrawer(false));
 byId('sidebar-backdrop').addEventListener('click', () => setDrawer(false));
 mobile.addEventListener('change', () => setDrawer(false, false));

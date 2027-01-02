@@ -30,6 +30,12 @@ button:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus
     background: var(--panel); border-right: 1px solid var(--line); min-height: 0;
 }
 .sidebar-heading { display: flex; align-items: center; justify-content: space-between; padding: 24px 20px 18px; }
+#sidebar-toggle { position: relative; }
+#next-unread { margin-right: auto; width: 44px; height: 44px; margin-block: -4px; }
+#next-unread::after, #sidebar-toggle.unread::after {
+    content: ""; display: block; margin: auto; width: 11px; height: 11px; border-radius: 50%; background: #ff525c;
+}
+#sidebar-toggle.unread::after { position: absolute; top: 2px; right: 1px; width: 9px; height: 9px; box-shadow: 0 0 0 2px var(--panel); }
 #reload-error { margin: 0 16px 10px; color: var(--accent); font-size: 13px; }
 .brand { background: none; padding: 8px 0; font-size: 13px; font-weight: 750; letter-spacing: .2em; color: var(--accent); }
 .icon-button { background: transparent; border-radius: 7px; min-width: 36px; min-height: 36px; font-size: 20px; }
